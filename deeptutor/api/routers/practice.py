@@ -488,6 +488,10 @@ def _extract_explicit_answer(text: str) -> str:
         match = re.search(pattern, text, re.IGNORECASE)
         if match:
             return match.group(1).replace(" ", "").replace("，", ",").replace("、", ",")
+    # Fill/subjective answers: keep the explicit answer line after the marker.
+    match = re.search(r"(?:答案|答|answer)\s*[:：]\s*([^\n]{1,300})", text, re.IGNORECASE)
+    if match:
+        return match.group(1).strip()
     # A photo containing only the answer (e.g. "B") is still explicit enough.
     compact = [line.strip() for line in text.splitlines() if line.strip()]
     if compact and len(compact) <= 2:
