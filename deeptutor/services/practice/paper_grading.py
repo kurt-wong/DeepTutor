@@ -1,0 +1,96 @@
+# -*- coding: utf-8 -*-
+"""Deterministic grading for objective / structured QCore answers.
+
+This is the grading core used by paper/photo submissions. It never guesses when
+the answer key or the recognized answer is insufficient: it returns
+``needs_review`` with a reason instead of a fake score.
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+from typing import Any
+
+
+def _norm(value: Any) -> str:
+    text = unicodedata.normalize("NFKC", str(value or ""))
+    text = re.sub(r"\s+", "", text)
+    text = text.replace("，", ",").replace("；", ";").replace("：", ":")
+    return text.upper()
+
+
+def _answer_values(answer: dict[str, Any]) -> list[str]:
+    value = answer.get("answer_value")
+    if isinstance(value, str):
+        values = [value]
+    elif isinstance(value, list):
+        values = [str(v) for v in value]
+    else:
+        values = []
+    for statement in answer.get("statements") or []:
+        text = statement.get("value_text")
+        if isinstance(text, str) and text.strip():
+            values.append(text)
+    return [v for v in values if v.strip()]
+
+
+def _choices(values: list[str]) -> list[str]:
+    labels = []
+    for value in values:
+        for part in re.split(r"[,;、\s]+", value):
+            if part:
+                labels.append(part.strip().upper())
+    return labels
+
+
+def grade_answers(detail: dict[str, Any], user_answers: dict[str, str]) -> dict[str, Any]:
+    """Return result/confidence/reason for one QCore question.
+
+    ``user_answers`` is keyed by body local_id or answer object index; only the
+    values are used for the objective pilot. Unsupported/complex questions are
+    explicitly ``needs_review``.
+    """
+    qtype = str(detail.get("question_type") or "")
+    answers = detail.get("answers") or []
+    values: list[str] = []
+    for answer in answers:
+        values.extend(_answer_values(answer) if isinstance(answer, dict) else [str(answer)])
+    if not values:
+        return {"status": "needs_review", "reason": "no QCore answer key", "confidence": 0.0}
+
+    raw_user = " ".join(str(v) for v in user_answers.values()).strip()
+    if not raw_user:
+        return {"status": "needs_review", "reason": "no recognized user answer", "confidence": 0.0}
+
+    if qtype in {"single_choice", "multi_choice", "choice", "multiple_select"}:
+        expected = _choices(values)
+        got = _choices([raw_user])
+        if qtype == "single_choice":
+            ok = len(got) == 1 and got[0] in expected
+        else:
+            ok = sorted(set(got)) == sorted(set(expected)) and bool(got)
+        return {
+            "status": "correct" if ok else "incorrect",
+            "confidence": 0.95,
+            "reason": f"choice expected={expected} got={got}",
+            "expected": expected,
+            "got": got,
+        }
+
+    if qtype in {"fill_blank", "grammar_fill"}:
+        expected = [_norm(v) for v in values]
+        got = _norm(raw_user)
+        ok = got in expected
+        return {
+            "status": "correct" if ok else "incorrect",
+            "confidence": 0.9 if ok else 0.75,
+            "reason": f"normalized fill expected={expected} got={got}",
+            "expected": values,
+            "got": raw_user,
+        }
+
+    return {
+        "status": "needs_review",
+        "reason": f"question_type={qtype!r} requires subjective/OCR review",
+        "confidence": 0.0,
+    }

@@ -48,6 +48,15 @@ class WorksheetRequest(BaseModel):
     title: str = Field(default="AITutors 练习卷", max_length=120)
 
 
+class PaperSubmitRequest(BaseModel):
+    question_id: str = Field(min_length=8, max_length=64)
+    revision_id: str | None = Field(default=None, max_length=64)
+    answers: dict[str, str] = Field(default_factory=dict)
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    request_id: str | None = Field(default=None, max_length=128)
+    source: str = Field(default="paper", max_length=32)
+
+
 class PracticeQuestion(BaseModel):
     entry: NotebookEntryItem
     state: dict
@@ -324,6 +333,61 @@ async def create_qcore_worksheet(
         "missing": missing,
         "page_count": sidecar.get("page_count"),
         "questions": sidecar.get("questions"),
+    }
+
+
+@router.post("/qcore/paper/submit")
+async def submit_qcore_paper(
+    body: PaperSubmitRequest,
+    payload: TokenPayload = Depends(require_auth),
+):
+    """Grade recognized paper answers and persist graded evidence/error/SRS.
+
+    The caller may be a photo-OCR adapter or a UI. If recognition confidence is
+    insufficient, this returns needs_review and writes nothing.
+    """
+    from deeptutor.services.practice.paper_grading import grade_answers
+    from deeptutor.services.practice.qc_learning import QcLearningStore
+
+    qid = body.question_id
+    response = _qcore_proxy_get(
+        f"/student/questions/{_urlparse.quote(qid)}",
+        {"X-QCore-Teaching-Content": "true"},
+    )
+    if response.status_code != 200:
+        raise HTTPException(404, "QCore question not readable")
+    detail = json.loads(response.body.decode("utf-8"))
+    if body.revision_id and str(detail.get("revision_id")) != body.revision_id:
+        raise HTTPException(409, "revision_id is not the current published revision")
+    if body.confidence < 0.5:
+        return {
+            "status": "needs_review",
+            "reason": "recognition confidence below 0.5",
+            "confidence": body.confidence,
+            "wrote": False,
+        }
+    grade = grade_answers(detail, body.answers)
+    if grade["status"] == "needs_review":
+        return {**grade, "wrote": False}
+    request_id = body.request_id or f"paper-{uuid.uuid4().hex}"
+    knowledge = (detail.get("knowledge_mappings") or [{}])[0].get("node_id", "")
+    result = grade["status"]
+    outcome = QcLearningStore().record_graded_submission(
+        qid,
+        str(detail["revision_id"]),
+        request_id,
+        result,
+        " ".join(body.answers.values()),
+        quality={"correct": 1.0, "partial": 0.4, "incorrect": 0.0}[result],
+        knowledge_point_id=knowledge,
+        feedback=grade.get("reason", ""),
+    )
+    return {
+        **grade,
+        "wrote": True,
+        "attempt": outcome,
+        "knowledge_point_id": knowledge,
+        "source": body.source,
     }
 
 

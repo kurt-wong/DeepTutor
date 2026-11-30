@@ -197,6 +197,117 @@ class QcLearningStore:
         _progress, outcome = self._store.mutate(QC_BOOK_ID, apply, create=True)
         return outcome
 
+    # ---- 合法判分（纸笔/拍照结果）→ Attempt + Evidence + Error + SRS ----
+    def record_graded_submission(
+        self,
+        question_id: str,
+        revision_id: str,
+        request_id: str,
+        result: str,
+        answer: str,
+        *,
+        quality: float,
+        knowledge_point_id: str = "",
+        feedback: str = "",
+        error_type: str = "deviation",
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        """Record a graded paper/photo submission. result: correct|incorrect|partial."""
+        if result not in {"correct", "incorrect", "partial"}:
+            raise ValueError(f"graded result must be correct/incorrect/partial, got {result!r}")
+        now = time.time() if now is None else now
+        request_id = str(request_id or "").strip()
+        if not request_id or len(request_id) > 128:
+            raise ValueError("request_id must be 1-128 characters")
+        quality = max(0.0, min(1.0, float(quality)))
+
+        def apply(tx):
+            progress = tx.progress
+            for a in progress.quiz_attempts:
+                if a.visual_context.get("request_id") != request_id:
+                    continue
+                if a.question_id != question_id or a.revision_id != revision_id:
+                    raise RequestIdentityConflict(
+                        f"request_id {request_id!r} is bound to "
+                        f"({a.question_id}, {a.revision_id})"
+                    )
+                return {"attempt_id": request_id, "idempotent_replay": True, "graded": True}
+            attempt = QuizAttempt(
+                question_id=question_id,
+                revision_id=revision_id,
+                source_type="qcore",
+                knowledge_point_id=knowledge_point_id,
+                is_correct=(result == "correct"),
+                result=result,  # type: ignore[arg-type]
+                user_answer=answer,
+                timestamp=now,
+                visual_context={"request_id": request_id, "graded": True, "paper": True},
+            )
+            evidence = LearningEvidence(
+                evidence_id=f"paper-{request_id}",
+                question_id=question_id,
+                revision_id=revision_id,
+                source_type="qcore",
+                knowledge_point_id=knowledge_point_id,
+                timestamp=now,
+                source="qcore_paper",
+                assessment_type="quiz",
+                result=result,  # type: ignore[arg-type]
+                quality=quality,
+                learner_answer=answer,
+                feedback=feedback or f"paper grading: {result}",
+            )
+            progress.quiz_attempts.append(attempt)
+            progress.learning_evidence.append(evidence)
+            scheduler = scheduler_for_progress(progress)
+            key = state_key(question_id, revision_id)
+            state = progress.repetition_states.get(key) or scheduler.get_initial_state(
+                DEFAULT_KNOWLEDGE_TYPE, now=now, desired_retention=progress.desired_retention
+            )
+            scheduler.schedule_review(state, DEFAULT_KNOWLEDGE_TYPE, evidence, now=now)
+            progress.repetition_states[key] = state
+            progress.review_queue = scheduler.build_review_queue(progress)
+            if result in {"incorrect", "partial"} and not any(
+                e.id == f"err-{request_id}" for e in progress.error_records
+            ):
+                progress.error_records.append(
+                    ErrorRecord(
+                        id=f"err-{request_id}",
+                        question_id=question_id,
+                        revision_id=revision_id,
+                        source_type="qcore",
+                        attempt_id=request_id,
+                        knowledge_point_id=knowledge_point_id,
+                        module_id="",
+                        error_type=error_type,  # type: ignore[arg-type]
+                        status="active",
+                        created_at=now,
+                    )
+                )
+            tx.emit(
+                "evidence.recorded",
+                {
+                    "evidence_id": evidence.evidence_id,
+                    "question_id": question_id,
+                    "revision_id": revision_id,
+                    "result": result,
+                    "source": "qcore_paper",
+                },
+            )
+            return {
+                "attempt_id": request_id,
+                "question_id": question_id,
+                "revision_id": revision_id,
+                "graded": True,
+                "result": result,
+                "is_correct": result == "correct",
+                "version": state.review_count,
+                "due_at": state.next_review_at,
+            }
+
+        _progress, outcome = self._store.mutate(QC_BOOK_ID, apply, create=True)
+        return outcome
+
     # ---- 合法判分 → ErrorRecord（review_only 下不得调用） ----------------
     def record_error(
         self,
