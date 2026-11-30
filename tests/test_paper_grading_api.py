@@ -95,3 +95,51 @@ def test_low_confidence_writes_nothing(monkeypatch) -> None:
     assert r.json()["status"] == "needs_review"
     assert r.json()["wrote"] is False
     assert calls == []
+
+
+def test_ocr_submit_extracts_explicit_answer(monkeypatch) -> None:
+    calls = []
+
+    class FakeStore:
+        def record_graded_submission(self, *args, **kwargs):
+            calls.append((args, kwargs))
+            return {"graded": True}
+
+    monkeypatch.setattr(
+        practice,
+        "_qcore_proxy_get",
+        lambda path, headers=None: Response(content=json.dumps(DETAIL).encode(), media_type="application/json"),
+    )
+    monkeypatch.setattr(
+        practice,
+        "_tsc_ocr",
+        lambda content, filename: {"engine": "PaddleOCR-VL-1.6", "text": "答案：A"},
+    )
+    import deeptutor.services.practice.qc_learning as qc
+
+    monkeypatch.setattr(qc, "QcLearningStore", FakeStore)
+    r = _client().post(
+        "/qcore/paper/ocr-submit",
+        data={"question_id": DETAIL["question_id"], "confidence": "0.9"},
+        files={"file": ("a.jpg", b"fake-image", "image/jpeg")},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "correct"
+    assert r.json()["answer"] == "A"
+    assert r.json()["wrote"] is True
+
+
+def test_ocr_without_answer_marker_does_not_write(monkeypatch) -> None:
+    monkeypatch.setattr(
+        practice,
+        "_tsc_ocr",
+        lambda content, filename: {"engine": "PaddleOCR-VL-1.6", "text": "这是一道题目，没有答案标记"},
+    )
+    r = _client().post(
+        "/qcore/paper/ocr-submit",
+        data={"question_id": DETAIL["question_id"]},
+        files={"file": ("a.jpg", b"fake-image", "image/jpeg")},
+    )
+    assert r.status_code == 200
+    assert r.json()["status"] == "needs_review"
+    assert r.json()["wrote"] is False

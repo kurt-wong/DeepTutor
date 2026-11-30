@@ -17,6 +17,7 @@ import zipfile
 from defusedxml.ElementTree import ParseError
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, Field
+import requests
 
 from .auth import AUTH_ENABLED, TokenPayload, require_auth
 
@@ -389,6 +390,112 @@ async def submit_qcore_paper(
         "knowledge_point_id": knowledge,
         "source": body.source,
     }
+
+
+@router.post("/qcore/paper/ocr-submit")
+async def submit_qcore_paper_ocr(
+    question_id: str = Form(...),
+    revision_id: str | None = Form(default=None),
+    confidence: float = Form(default=0.0),
+    file: UploadFile = File(...),
+    payload: TokenPayload = Depends(require_auth),
+):
+    """PaddleOCR-VL-1.6 photo -> extract answer -> grade -> learning evidence.
+
+    A photo without a recognizable explicit answer is returned as needs_review;
+    no learning record is written on a guess.
+    """
+    from deeptutor.services.practice.paper_grading import grade_answers
+    from deeptutor.services.practice.qc_learning import QcLearningStore
+
+    content = await file.read()
+    if len(content) > 30 * 1024 * 1024:
+        raise HTTPException(413, "image too large")
+    ocr = _tsc_ocr(content, file.filename or "answer.jpg")
+    text = str((ocr or {}).get("text") or "")
+    answer = _extract_explicit_answer(text)
+    if not answer:
+        return {
+            "status": "needs_review",
+            "reason": "PaddleOCR text has no explicit answer marker (e.g. 答案：B); confirm manually",
+            "ocr_engine": (ocr or {}).get("engine"),
+            "ocr_text": text[:4000],
+            "wrote": False,
+        }
+    response = _qcore_proxy_get(
+        f"/student/questions/{_urlparse.quote(question_id)}",
+        {"X-QCore-Teaching-Content": "true"},
+    )
+    if response.status_code != 200:
+        raise HTTPException(404, "QCore question not readable")
+    detail = json.loads(response.body.decode("utf-8"))
+    if revision_id and str(detail.get("revision_id")) != revision_id:
+        raise HTTPException(409, "revision_id is not the current published revision")
+    grade = grade_answers(detail, {"ocr": answer})
+    if grade["status"] == "needs_review":
+        return {**grade, "ocr_text": text[:4000], "wrote": False}
+    request_id = f"paper-ocr-{uuid.uuid4().hex}"
+    knowledge = (detail.get("knowledge_mappings") or [{}])[0].get("node_id", "")
+    outcome = QcLearningStore().record_graded_submission(
+        question_id,
+        str(detail["revision_id"]),
+        request_id,
+        grade["status"],
+        answer,
+        quality={"correct": 1.0, "partial": 0.4, "incorrect": 0.0}[grade["status"]],
+        knowledge_point_id=knowledge,
+        feedback=f"{grade.get('reason', '')}; ocr_engine={(ocr or {}).get('engine')}",
+    )
+    return {
+        **grade,
+        "wrote": True,
+        "attempt": outcome,
+        "answer": answer,
+        "ocr_engine": (ocr or {}).get("engine"),
+        "ocr_text": text[:4000],
+        "knowledge_point_id": knowledge,
+    }
+
+
+def _tsc_ocr(content: bytes, filename: str) -> dict:
+    base = os.environ.get("TSC_BASE_URL", "http://127.0.0.1:8820").rstrip("/")
+    token = os.environ.get("TSC_SERVICE_TOKEN", "").strip()
+    if not token:
+        raise HTTPException(503, "TSC_SERVICE_TOKEN is not configured for OCR")
+    try:
+        response = requests.post(
+            f"{base}/api/search/photo?use_llm=false",
+            headers={"X-TSC-Token": token},
+            files={"file": (filename, content, "image/jpeg")},
+            timeout=240,
+        )
+    except requests.RequestException as exc:
+        raise HTTPException(502, f"TSC OCR unreachable: {exc}") from exc
+    if response.status_code != 200:
+        raise HTTPException(502, f"TSC OCR failed: HTTP {response.status_code}")
+    data = response.json()
+    return data.get("ocr") or {}
+
+
+def _extract_explicit_answer(text: str) -> str:
+    import re
+
+    text = text or ""
+    for pattern in (
+        r"(?:答案|答|answer)\s*[:：]\s*([A-D](?:\s*[,，、]\s*[A-D])*)",
+        r"(?:选|choose|selected)\s*[:：]?\s*([A-D](?:\s*[,，、]\s*[A-D])*)",
+    ):
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match:
+            return match.group(1).replace(" ", "").replace("，", ",").replace("、", ",")
+    # A photo containing only the answer (e.g. "B") is still explicit enough.
+    compact = [line.strip() for line in text.splitlines() if line.strip()]
+    if compact and len(compact) <= 2:
+        joined = " ".join(compact)
+        match = re.fullmatch(r"([A-D](?:\s*[,，、]\s*[A-D])*)", joined, re.IGNORECASE)
+        if match:
+            return match.group(1).replace(" ", "").replace("，", ",").replace("、", ",")
+    return ""
 
 
 @router.get("/qcore/worksheets/{worksheet_id}.pdf")
