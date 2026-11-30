@@ -1,11 +1,14 @@
 import { NextResponse } from "next/server";
 
 import { createSearchJob } from "@/lib/qcore-teach/server-client";
+import { requireAuthenticatedRequest } from "@/lib/qcore-teach/require-auth";
 
 export const runtime = "nodejs";
 
 // Same-origin proxy for photo upload. The browser never sees the service token.
 export async function POST(request: Request): Promise<NextResponse> {
+  const denied = await requireAuthenticatedRequest(request);
+  if (denied) return denied;
   let form: FormData;
   try {
     form = await request.formData();

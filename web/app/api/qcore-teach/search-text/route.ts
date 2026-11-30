@@ -1,11 +1,14 @@
 import { NextResponse } from "next/server";
 
 import { createTextSearch } from "@/lib/qcore-teach/server-client";
+import { requireAuthenticatedRequest } from "@/lib/qcore-teach/require-auth";
 
 export const runtime = "nodejs";
 
 // Same-origin proxy for searching a user-selected OCR segment.
 export async function POST(request: Request): Promise<NextResponse> {
+  const denied = await requireAuthenticatedRequest(request);
+  if (denied) return denied;
   let body: { text?: unknown };
   try {
     body = (await request.json()) as { text?: unknown };

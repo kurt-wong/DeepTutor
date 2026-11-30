@@ -4,6 +4,7 @@ import {
   createLessonAccess,
   getTeachingBundle,
 } from "@/lib/qcore-teach/server-client";
+import { requireAuthenticatedRequest } from "@/lib/qcore-teach/require-auth";
 import { compilerServerConfig, publicCompilerBase } from "@/lib/qcore-teach/server-config";
 
 export const runtime = "nodejs";
@@ -15,6 +16,8 @@ function jsonError(status: number, detail: string): NextResponse {
 }
 
 export async function GET(request: Request): Promise<NextResponse> {
+  const denied = await requireAuthenticatedRequest(request);
+  if (denied) return denied;
   const config = compilerServerConfig();
   if (!config.serviceToken) {
     return jsonError(503, "拍照讲题服务未配置服务令牌");

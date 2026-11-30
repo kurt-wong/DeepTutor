@@ -56,6 +56,15 @@ export interface QCoreAsset {
   url: string | null;
 }
 
+export interface QCoreKnowledgeMapping {
+  node_id: string;
+  structure_id?: string | null;
+  canonical_name?: string;
+  role: "primary" | "secondary" | "supporting" | string;
+  confidence?: number;
+  evidence_quote?: string;
+}
+
 export interface QCoreStudentQuestion {
   questionId: string;
   revisionId: string;
@@ -72,6 +81,7 @@ export interface QCoreStudentQuestion {
   answersNote: string | null;
   explanationBlocks: QCoreBlock[];
   explanationNote: string | null;
+  knowledgeMappings?: QCoreKnowledgeMapping[];
 }
 
 export interface QCoreListEntry {

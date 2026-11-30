@@ -4,9 +4,37 @@
 // 硬边界：review_only 下揭示=学生对照原题自检；answers/explanation 内容
 // 一律不渲染（仅显示 API 的可见性 note），submitted 不作答案授权。
 import { useMemo, useState } from "react";
-import { QuestionContent } from "@/components/qcore/QCoreBlocks";
+import type { ReactNode } from "react";
+import { BlockView, QuestionContent } from "@/components/qcore/QCoreBlocks";
 import type { QCoreStudentQuestion } from "@/lib/qcore-adapter/types";
 import type { QidMapEntry } from "@/lib/qcore-adapter/client";
+
+function AnswerValue({ value }: { value: unknown }): ReactNode {
+  if (value == null) return null;
+  if (Array.isArray(value)) {
+    return (
+      <ul className="list-disc pl-5 space-y-1">
+        {value.map((item, i) => (
+          <li key={i}><AnswerValue value={item} /></li>
+        ))}
+      </ul>
+    );
+  }
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    if (typeof record.value_text === "string") return <span>{record.value_text}</span>;
+    if (record.answer_value !== undefined) {
+      return (
+        <div>
+          {typeof record.sub_label === "string" && <span className="mr-1">{record.sub_label}</span>}
+          <AnswerValue value={record.answer_value} />
+        </div>
+      );
+    }
+    return <pre className="whitespace-pre-wrap text-xs">{JSON.stringify(value, null, 2)}</pre>;
+  }
+  return <span>{String(value)}</span>;
+}
 
 const CHOICE_TYPES = new Set(["single_choice", "multi_choice", "multiple_select", "choice"]);
 
@@ -76,6 +104,16 @@ export function QCorePracticeView({
         {identity?.printed_number != null && <span>题号 {identity.printed_number}</span>}
         <span>revision {question.revisionId.slice(0, 8)}</span>
       </div>
+      {question.knowledgeMappings && question.knowledgeMappings.length > 0 && (
+        <div className="mb-3 flex flex-wrap gap-1.5 text-xs">
+          <span className="text-muted-foreground">知识关联</span>
+          {question.knowledgeMappings.map((m) => (
+            <span key={`${m.node_id}-${m.role}`} className="rounded border px-2 py-0.5" title={m.evidence_quote ?? ""}>
+              {m.canonical_name ?? m.node_id} · {m.role}
+            </span>
+          ))}
+        </div>
+      )}
 
       <QuestionContent materials={question.content.materials} bodies={bodies} />
 
@@ -161,13 +199,33 @@ export function QCorePracticeView({
       </div>
 
       {revealed && (
-        <div className="mt-4 border-t pt-3 text-sm text-muted-foreground">
-          <div className="font-medium text-foreground mb-1">自检（无参考答案下发）</div>
-          <p>{question.answersNote ?? "答案按可见性策略隐藏（review_only）"}</p>
-          <p className="mt-1">{question.explanationNote ?? "解析按可见性策略隐藏（review_only）"}</p>
-          <p className="mt-2 text-xs">
-            请对照上方原题自检；本记录为「已作答/未判分」，不会伪造对错。
-            自评（再练/困难/掌握/简单）仅用于复习安排，不代表系统判分，也不计入正式错题或正确率。
+        <div className="mt-4 border-t pt-3 text-sm">
+          <div className="font-medium mb-1">答案与详解</div>
+          <p className="text-xs text-muted-foreground mb-2">
+            以下内容由 QCore 提供；默认不主动展示，查看后请与自己的思路比较。
+          </p>
+          <div className="rounded border p-3 space-y-2">
+            <div>
+              <div className="text-xs font-medium text-muted-foreground mb-1">QCore 答案</div>
+              {question.answers.length > 0 ? (
+                <AnswerValue value={question.answers} />
+              ) : (
+                <p className="text-xs text-muted-foreground">{question.answersNote ?? "无答案"}</p>
+              )}
+            </div>
+            <div>
+              <div className="text-xs font-medium text-muted-foreground mb-1">QCore 详解</div>
+              {question.explanationBlocks.length > 0 ? (
+                question.explanationBlocks.map((block, index) => (
+                  <div key={index} className="mb-2"><BlockView block={block} /></div>
+                ))
+              ) : (
+                <p className="text-xs text-muted-foreground">{question.explanationNote ?? "无详解"}</p>
+              )}
+            </div>
+          </div>
+          <p className="mt-2 text-xs text-muted-foreground">
+            请对照原题与 QCore 解答自检；自评（再练/困难/掌握/简单）仅用于复习安排，不代表系统正式判分。
           </p>
         </div>
       )}

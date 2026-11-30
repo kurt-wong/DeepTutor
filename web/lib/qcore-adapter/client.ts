@@ -371,6 +371,14 @@ export async function fetchQuestionDetail(
       answersNote: (raw.answers_note as string | null | undefined) ?? null,
       explanationBlocks: mapBlocks(questionId, (raw.explanation_blocks as Record<string, unknown>[]) ?? [], notes),
       explanationNote: (raw.explanation_note as string | null | undefined) ?? null,
+      knowledgeMappings: ((raw.knowledge_mappings as Record<string, unknown>[]) ?? []).map((m) => ({
+        node_id: String(m.node_id ?? ""),
+        structure_id: (m.structure_id as string | null | undefined) ?? null,
+        canonical_name: (m.canonical_name as string | undefined) ?? undefined,
+        role: String(m.role ?? "supporting"),
+        confidence: typeof m.confidence === "number" ? m.confidence : undefined,
+        evidence_quote: (m.evidence_quote as string | undefined) ?? undefined,
+      })),
     },
     report: { questionId, notes },
   };

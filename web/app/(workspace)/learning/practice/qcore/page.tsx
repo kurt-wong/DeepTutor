@@ -26,6 +26,8 @@ export default function QCorePracticePage() {
   const [started, setStarted] = useState(false);
   const [subjectFilter, setSubjectFilter] = useState<string>("");
   const [paperFilter, setPaperFilter] = useState<string>("");
+  const [worksheetBusy, setWorksheetBusy] = useState(false);
+  const [worksheetError, setWorksheetError] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -81,6 +83,28 @@ export default function QCorePracticePage() {
       ),
     [items, subjectFilter, paperFilter],
   );
+
+  const createWorksheet = async () => {
+    setWorksheetBusy(true);
+    setWorksheetError("");
+    try {
+      const response = await fetch("/api/question-notebook/practice/qcore/worksheets", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          question_ids: filtered.slice(0, 30).map((i) => i.questionId),
+          title: `QCore 练习卷 · ${filtered.length} 题`,
+        }),
+      });
+      const body = await response.json();
+      if (!response.ok) throw new Error(String(body?.detail ?? `HTTP ${response.status}`));
+      window.open(body.download_url, "_blank", "noopener,noreferrer");
+    } catch (err) {
+      setWorksheetError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setWorksheetBusy(false);
+    }
+  };
 
   return (
     <section className="mx-auto max-w-3xl">
@@ -178,6 +202,15 @@ export default function QCorePracticePage() {
           >
             开始练习
           </button>
+          <button
+            type="button"
+            disabled={filtered.length === 0 || worksheetBusy}
+            onClick={() => void createWorksheet()}
+            className="mt-4 ml-3 rounded-xl border border-border px-5 py-2.5 text-sm disabled:opacity-40"
+          >
+            {worksheetBusy ? "生成中…" : "下载纸笔练习卷（前 30 题）"}
+          </button>
+          {worksheetError && <p className="mt-2 text-sm text-destructive">{worksheetError}</p>}
         </div>
       )}
     </section>

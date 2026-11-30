@@ -5,18 +5,25 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import json
 import os
+import re
 import time
+import uuid
+from pathlib import Path
 from typing import Literal
 import zipfile
 
 from defusedxml.ElementTree import ParseError
-from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, Field
+
+from .auth import AUTH_ENABLED, TokenPayload, require_auth
 
 from deeptutor.services.practice.answers import check_answer
 from deeptutor.services.practice.importing import MAX_BYTES, preview
 from deeptutor.services.practice.scheduler import Rating, day_bounds
+from deeptutor.services.practice.submission_token import mint_submission_token
 from deeptutor.services.practice.storage import PracticeStore, ReviewConflict
 from deeptutor.services.session import get_sqlite_session_store
 
@@ -34,6 +41,11 @@ class PracticeSummary(BaseModel):
     next_due_at: float | None
     day_end: float
     timezone: str
+
+
+class WorksheetRequest(BaseModel):
+    question_ids: list[str] = Field(min_length=1, max_length=30)
+    title: str = Field(default="AITutors 练习卷", max_length=120)
 
 
 class PracticeQuestion(BaseModel):
@@ -202,10 +214,11 @@ import urllib.request as _urlrequest
 QCORE_STUDENT_API_BASE = os.environ.get("QCORE_STUDENT_API_BASE", "http://127.0.0.1:8811")
 
 
-def _qcore_proxy_get(path: str):
+def _qcore_proxy_get(path: str, headers: dict[str, str] | None = None):
     url = QCORE_STUDENT_API_BASE + path
+    request = _urlrequest.Request(url, headers=headers or {})
     try:
-        with _urlrequest.urlopen(url, timeout=15) as resp:
+        with _urlrequest.urlopen(request, timeout=15) as resp:
             body = resp.read()
             return Response(content=body, media_type="application/json")
     except _urlrequest.HTTPError as exc:
@@ -217,20 +230,139 @@ def _qcore_proxy_get(path: str):
         raise HTTPException(502, f"qcore student api unreachable: {exc}") from exc
 
 
+def _submission_token(question_id: str, revision_id: str) -> str | None:
+    """Mint a short-lived proof that this user has a recorded submission.
+
+    The secret is shared with the QCore Student API. When it is not configured
+    the token is absent and QCore hides student_after_submit content (fail closed).
+    """
+    return mint_submission_token(
+        os.environ.get("QCORE_SUBMISSION_SECRET", ""), question_id, revision_id
+    )
+
+
+def _has_submission(question_id: str, revision_id: str) -> bool:
+    from deeptutor.services.practice.qc_learning import QcLearningStore
+
+    try:
+        attempts = QcLearningStore().attempts(question_id)
+    except Exception:  # noqa: BLE001 — storage unavailable must not unlock answers
+        return False
+    return any(
+        str(getattr(attempt, "revision_id", "")) == revision_id
+        and not bool(getattr(attempt, "voided", False))
+        for attempt in attempts
+    )
+
+
 @router.get("/qcore/proxy/student/questions")
 async def proxy_qcore_questions():
     return _qcore_proxy_get("/student/questions")
 
 
 @router.get("/qcore/proxy/student/questions/{question_id}")
-async def proxy_qcore_question(question_id: str, submitted: bool = False):
-    q = f"?submitted={'true' if submitted else 'false'}"
-    return _qcore_proxy_get(
-        f"/student/questions/{_urlparse.quote(question_id)}{q}"
+async def proxy_qcore_question(
+    question_id: str,
+    payload: TokenPayload = Depends(require_auth),
+):
+    path = f"/student/questions/{_urlparse.quote(question_id)}"
+    # Teaching content is a presentation concern: DT receives the facts and
+    # decides when to reveal them. The QCore default remains review_only.
+    teaching_headers = {"X-QCore-Teaching-Content": "true"}
+    detail = _qcore_proxy_get(path, teaching_headers)
+    if detail.status_code != 200:
+        return detail
+    try:
+        revision_id = str(json.loads(detail.body.decode("utf-8")).get("revision_id") or "")
+    except (ValueError, UnicodeDecodeError):
+        return detail
+    if revision_id and _has_submission(question_id, revision_id):
+        token = _submission_token(question_id, revision_id)
+        if token:
+            return _qcore_proxy_get(
+                path,
+                {**teaching_headers, "X-QCore-Submission-Token": token},
+            )
+    return detail
+
+
+def _worksheet_dir() -> Path:
+    path = Path(os.environ.get("QCORE_WORKSHEET_DIR", "data/worksheets"))
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+@router.post("/qcore/worksheets")
+async def create_qcore_worksheet(
+    body: WorksheetRequest,
+    payload: TokenPayload = Depends(require_auth),
+):
+    """Build a printable worksheet from current QCore questions (no master entity)."""
+    from deeptutor.services.worksheet.pdf import build_worksheet_pdf
+
+    questions = []
+    missing = []
+    for qid in body.question_ids:
+        path = f"/student/questions/{_urlparse.quote(qid)}"
+        response = _qcore_proxy_get(path, {"X-QCore-Teaching-Content": "true"})
+        if response.status_code != 200:
+            missing.append(qid)
+            continue
+        try:
+            questions.append(json.loads(response.body.decode("utf-8")))
+        except (ValueError, UnicodeDecodeError):
+            missing.append(qid)
+    if not questions:
+        raise HTTPException(502, "no readable QCore questions for worksheet")
+    worksheet_id = uuid.uuid4().hex
+    out = _worksheet_dir() / f"{worksheet_id}.pdf"
+    sidecar = build_worksheet_pdf(questions, out, title=body.title)
+    return {
+        "worksheet_id": worksheet_id,
+        "download_url": f"/api/question-notebook/practice/qcore/worksheets/{worksheet_id}.pdf",
+        "question_count": len(questions),
+        "missing": missing,
+        "page_count": sidecar.get("page_count"),
+        "questions": sidecar.get("questions"),
+    }
+
+
+@router.get("/qcore/worksheets/{worksheet_id}.pdf")
+async def get_qcore_worksheet(
+    worksheet_id: str,
+    payload: TokenPayload = Depends(require_auth),
+):
+    if not re.fullmatch(r"[a-f0-9]{32}", worksheet_id):
+        raise HTTPException(400, "invalid worksheet id")
+    path = _worksheet_dir() / f"{worksheet_id}.pdf"
+    if not path.is_file():
+        raise HTTPException(404, "worksheet not found")
+    return Response(
+        content=path.read_bytes(),
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="worksheet-{worksheet_id}.pdf"',
+            "Cache-Control": "no-store",
+        },
     )
 
 
 # ---- PBA 隔离验收通道（QCORE-PRE-BULK-OWNER-ACCEPTANCE-01） ----------------
+# These endpoints expose unpublished acceptance/candidate data. They must never
+# inherit the local "auth disabled == admin" shortcut: fail closed unless a
+# real authenticated admin is present.
+async def require_acceptance_admin(
+    payload: TokenPayload = Depends(require_auth),
+) -> TokenPayload:
+    if not AUTH_ENABLED:
+        raise HTTPException(
+            403,
+            "acceptance proxies require an authenticated admin (AUTH_ENABLED=true)",
+        )
+    if payload.role != "admin":
+        raise HTTPException(403, "admin access required")
+    return payload
+
 # 与 qcore/proxy 同构的 verbatim 透传，指向**隔离验收库 API 实例**（:8813）。
 # 用途=Owner 目视验收候选数据；不触正式 :8811 与 qcore_g4_final_01。
 QCORE_ACCEPTANCE_API_BASE = os.environ.get(
@@ -250,12 +382,12 @@ def _acceptance_proxy_get(path: str):
 
 
 @router.get("/qcore-acceptance/proxy/student/questions")
-async def proxy_acceptance_questions():
+async def proxy_acceptance_questions(_admin: None = Depends(require_acceptance_admin)):
     return _acceptance_proxy_get("/student/questions")
 
 
 @router.get("/qcore-acceptance/proxy/student/questions/{question_id}")
-async def proxy_acceptance_question(question_id: str, submitted: bool = False):
+async def proxy_acceptance_question(question_id: str, submitted: bool = False, _admin: None = Depends(require_acceptance_admin)):
     q = f"?submitted={'true' if submitted else 'false'}"
     return _acceptance_proxy_get(
         f"/student/questions/{_urlparse.quote(question_id)}{q}"
@@ -282,12 +414,12 @@ def _candidates_proxy_get(path: str):
 
 
 @router.get("/qcore-candidates/proxy/student/questions")
-async def proxy_candidates_questions():
+async def proxy_candidates_questions(_admin: None = Depends(require_acceptance_admin)):
     return _candidates_proxy_get("/student/questions")
 
 
 @router.get("/qcore-candidates/proxy/student/questions/{question_id}")
-async def proxy_candidates_question(question_id: str, submitted: bool = False):
+async def proxy_candidates_question(question_id: str, submitted: bool = False, _admin: None = Depends(require_acceptance_admin)):
     q = f"?submitted={'true' if submitted else 'false'}"
     return _candidates_proxy_get(
         f"/student/questions/{_urlparse.quote(question_id)}{q}"
