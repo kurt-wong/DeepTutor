@@ -498,6 +498,122 @@ def _extract_explicit_answer(text: str) -> str:
     return ""
 
 
+@router.post("/qcore/paper/ocr-sheet")
+async def submit_qcore_paper_ocr_sheet(
+    file: UploadFile = File(...),
+    confidence: float = Form(default=0.0),
+    payload: TokenPayload = Depends(require_auth),
+):
+    """Whole-page PaddleOCR-VL -> per-question match/grade/write."""
+    from deeptutor.services.practice.paper_grading import grade_answers
+    from deeptutor.services.practice.qc_learning import QcLearningStore
+
+    content = await file.read()
+    if len(content) > 30 * 1024 * 1024:
+        raise HTTPException(413, "image too large")
+    ocr = _tsc_ocr(content, file.filename or "sheet.jpg")
+    text = str((ocr or {}).get("text") or "")
+    blocks = _split_question_blocks(text)
+    results = []
+    for number, block in blocks[:30]:
+        answer = _extract_explicit_answer(block)
+        if not answer:
+            results.append({"number": number, "status": "needs_review", "reason": "no explicit answer marker"})
+            continue
+        match = _tsc_search_text(block)
+        candidates = match.get("candidates") or []
+        if not candidates:
+            results.append({"number": number, "status": "needs_review", "reason": "no QCore candidate"})
+            continue
+        top = candidates[0]
+        score = float(top.get("score") or 0.0)
+        if match.get("decision") != "high_confidence" or score < 0.55:
+            results.append({
+                "number": number,
+                "status": "needs_review",
+                "reason": f"match decision={match.get('decision')} score={score:.3f}",
+                "candidates": [c.get("question_id") for c in candidates[:3]],
+            })
+            continue
+        qid = str(top["question_id"])
+        response = _qcore_proxy_get(
+            f"/student/questions/{_urlparse.quote(qid)}",
+            {"X-QCore-Teaching-Content": "true"},
+        )
+        if response.status_code != 200:
+            results.append({"number": number, "status": "needs_review", "reason": "QCore detail unavailable"})
+            continue
+        detail = json.loads(response.body.decode("utf-8"))
+        grade = grade_answers(detail, {"ocr": answer})
+        if grade["status"] == "needs_review":
+            results.append({"number": number, "question_id": qid, **grade, "wrote": False})
+            continue
+        request_id = f"paper-sheet-{uuid.uuid4().hex}-{number}"
+        knowledge = (detail.get("knowledge_mappings") or [{}])[0].get("node_id", "")
+        outcome = QcLearningStore().record_graded_submission(
+            qid,
+            str(detail["revision_id"]),
+            request_id,
+            grade["status"],
+            answer,
+            quality={"correct": 1.0, "partial": 0.4, "incorrect": 0.0}[grade["status"]],
+            knowledge_point_id=knowledge,
+            feedback=f"sheet OCR number={number}; {grade.get('reason', '')}",
+        )
+        results.append({
+            "number": number,
+            "question_id": qid,
+            "revision_id": detail["revision_id"],
+            "status": grade["status"],
+            "answer": answer,
+            "match_score": score,
+            "wrote": True,
+            "attempt": outcome,
+            "knowledge_point_id": knowledge,
+        })
+    return {
+        "ocr_engine": (ocr or {}).get("engine"),
+        "ocr_text": text[:8000],
+        "block_count": len(blocks),
+        "results": results,
+        "graded": sum(1 for r in results if r.get("wrote")),
+        "needs_review": sum(1 for r in results if r.get("status") == "needs_review"),
+    }
+
+
+def _split_question_blocks(text: str) -> list[tuple[int, str]]:
+    import re
+
+    matches = list(re.finditer(r"(?m)^\s*(\d{1,3})\s*[.、．]\s*", text or ""))
+    if not matches:
+        return [(1, text or "")] if (text or "").strip() else []
+    blocks = []
+    for i, match in enumerate(matches):
+        start = match.start()
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+        blocks.append((int(match.group(1)), text[start:end].strip()))
+    return blocks
+
+
+def _tsc_search_text(text: str) -> dict:
+    base = os.environ.get("TSC_BASE_URL", "http://127.0.0.1:8820").rstrip("/")
+    token = os.environ.get("TSC_SERVICE_TOKEN", "").strip()
+    if not token:
+        raise HTTPException(503, "TSC_SERVICE_TOKEN is not configured for matching")
+    try:
+        response = requests.post(
+            f"{base}/api/search/text",
+            headers={"X-TSC-Token": token},
+            json={"text": text, "use_llm": False},
+            timeout=120,
+        )
+    except requests.RequestException as exc:
+        raise HTTPException(502, f"TSC text match unreachable: {exc}") from exc
+    if response.status_code != 200:
+        raise HTTPException(502, f"TSC text match failed: HTTP {response.status_code}")
+    return response.json()
+
+
 @router.get("/qcore/worksheets/{worksheet_id}.pdf")
 async def get_qcore_worksheet(
     worksheet_id: str,

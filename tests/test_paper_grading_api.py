@@ -143,3 +143,52 @@ def test_ocr_without_answer_marker_does_not_write(monkeypatch) -> None:
     assert r.status_code == 200
     assert r.json()["status"] == "needs_review"
     assert r.json()["wrote"] is False
+
+
+def test_split_question_blocks() -> None:
+    blocks = practice._split_question_blocks("1. 第一题\n答案：A\n2. 第二题\n答案：B")
+    assert [n for n, _ in blocks] == [1, 2]
+    assert "答案：A" in blocks[0][1]
+
+
+def test_whole_sheet_grades_multiple_questions(monkeypatch) -> None:
+    calls = []
+
+    class FakeStore:
+        def record_graded_submission(self, *args, **kwargs):
+            calls.append(args)
+            return {"graded": True}
+
+    monkeypatch.setattr(
+        practice,
+        "_tsc_ocr",
+        lambda content, filename: {
+            "engine": "PaddleOCR-VL-1.6",
+            "text": "1. 第一题\n答案：A\n2. 第二题\n答案：A",
+        },
+    )
+    monkeypatch.setattr(
+        practice,
+        "_tsc_search_text",
+        lambda text: {
+            "decision": "high_confidence",
+            "candidates": [{"question_id": DETAIL["question_id"], "revision_id": DETAIL["revision_id"], "score": 0.8}],
+        },
+    )
+    monkeypatch.setattr(
+        practice,
+        "_qcore_proxy_get",
+        lambda path, headers=None: Response(content=json.dumps(DETAIL).encode(), media_type="application/json"),
+    )
+    import deeptutor.services.practice.qc_learning as qc
+
+    monkeypatch.setattr(qc, "QcLearningStore", FakeStore)
+    r = _client().post(
+        "/qcore/paper/ocr-sheet",
+        files={"file": ("sheet.jpg", b"fake-image", "image/jpeg")},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["block_count"] == 2
+    assert body["graded"] == 2
+    assert all(item["answer"] == "A" for item in body["results"])
