@@ -502,6 +502,8 @@ def _extract_explicit_answer(text: str) -> str:
 async def submit_qcore_paper_ocr_sheet(
     file: UploadFile = File(...),
     confidence: float = Form(default=0.0),
+    sheet_id: str | None = Form(default=None),
+    page: int = Form(default=1),
     payload: TokenPayload = Depends(require_auth),
 ):
     """Whole-page PaddleOCR-VL -> per-question match/grade/write."""
@@ -571,7 +573,7 @@ async def submit_qcore_paper_ocr_sheet(
             "attempt": outcome,
             "knowledge_point_id": knowledge,
         })
-    return {
+    response_body = {
         "ocr_engine": (ocr or {}).get("engine"),
         "ocr_text": text[:8000],
         "block_count": len(blocks),
@@ -579,6 +581,46 @@ async def submit_qcore_paper_ocr_sheet(
         "graded": sum(1 for r in results if r.get("wrote")),
         "needs_review": sum(1 for r in results if r.get("status") == "needs_review"),
     }
+    if sheet_id:
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", sheet_id):
+            raise HTTPException(400, "invalid sheet_id")
+        target = _sheet_dir() / sheet_id
+        target.mkdir(parents=True, exist_ok=True)
+        (target / f"page-{int(page)}.json").write_text(
+            json.dumps(response_body, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        response_body["sheet_id"] = sheet_id
+        response_body["page"] = int(page)
+    return response_body
+
+
+@router.get("/qcore/paper/sheets/{sheet_id}")
+async def get_qcore_paper_sheet(
+    sheet_id: str,
+    payload: TokenPayload = Depends(require_auth),
+):
+    """Aggregate already-processed page results for a lightweight sheet batch."""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", sheet_id):
+        raise HTTPException(400, "invalid sheet_id")
+    target = _sheet_dir() / sheet_id
+    if not target.is_dir():
+        raise HTTPException(404, "sheet batch not found")
+    pages = []
+    for path in sorted(target.glob("page-*.json")):
+        pages.append(json.loads(path.read_text(encoding="utf-8")))
+    return {
+        "sheet_id": sheet_id,
+        "pages": len(pages),
+        "graded": sum(int(p.get("graded") or 0) for p in pages),
+        "needs_review": sum(int(p.get("needs_review") or 0) for p in pages),
+        "results": [item for p in pages for item in (p.get("results") or [])],
+    }
+
+
+def _sheet_dir() -> Path:
+    path = Path(os.environ.get("QCORE_SHEET_DIR", "data/paper_sheets"))
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def _split_question_blocks(text: str) -> list[tuple[int, str]]:

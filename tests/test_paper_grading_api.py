@@ -192,3 +192,45 @@ def test_whole_sheet_grades_multiple_questions(monkeypatch) -> None:
     assert body["block_count"] == 2
     assert body["graded"] == 2
     assert all(item["answer"] == "A" for item in body["results"])
+
+
+def test_multi_page_sheet_batch_aggregates(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("QCORE_SHEET_DIR", str(tmp_path))
+
+    class FakeStore:
+        def record_graded_submission(self, *args, **kwargs):
+            return {"graded": True}
+
+    monkeypatch.setattr(
+        practice,
+        "_tsc_ocr",
+        lambda content, filename: {"engine": "PaddleOCR-VL-1.6", "text": "1. 第一题\n答案：A"},
+    )
+    monkeypatch.setattr(
+        practice,
+        "_tsc_search_text",
+        lambda text: {
+            "decision": "high_confidence",
+            "candidates": [{"question_id": DETAIL["question_id"], "revision_id": DETAIL["revision_id"], "score": 0.8}],
+        },
+    )
+    monkeypatch.setattr(
+        practice,
+        "_qcore_proxy_get",
+        lambda path, headers=None: Response(content=json.dumps(DETAIL).encode(), media_type="application/json"),
+    )
+    import deeptutor.services.practice.qc_learning as qc
+
+    monkeypatch.setattr(qc, "QcLearningStore", FakeStore)
+    client = _client()
+    for page in (1, 2):
+        r = client.post(
+            "/qcore/paper/ocr-sheet",
+            data={"sheet_id": "test-sheet", "page": str(page)},
+            files={"file": (f"p{page}.jpg", b"fake-image", "image/jpeg")},
+        )
+        assert r.status_code == 200, r.text
+    agg = client.get("/qcore/paper/sheets/test-sheet")
+    assert agg.status_code == 200
+    assert agg.json()["pages"] == 2
+    assert agg.json()["graded"] == 2
