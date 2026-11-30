@@ -28,6 +28,9 @@ export default function QCorePracticePage() {
   const [paperFilter, setPaperFilter] = useState<string>("");
   const [worksheetBusy, setWorksheetBusy] = useState(false);
   const [worksheetError, setWorksheetError] = useState("");
+  const [sheetBusy, setSheetBusy] = useState(false);
+  const [sheetError, setSheetError] = useState("");
+  const [sheetResults, setSheetResults] = useState<Array<Record<string, unknown>> | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -103,6 +106,27 @@ export default function QCorePracticePage() {
       setWorksheetError(err instanceof Error ? err.message : String(err));
     } finally {
       setWorksheetBusy(false);
+    }
+  };
+
+  const uploadSheet = async (file: File) => {
+    setSheetBusy(true);
+    setSheetError("");
+    setSheetResults(null);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const response = await fetch("/api/question-notebook/practice/qcore/paper/ocr-sheet", {
+        method: "POST",
+        body: form,
+      });
+      const body = await response.json();
+      if (!response.ok) throw new Error(String(body?.detail ?? `HTTP ${response.status}`));
+      setSheetResults((body.results as Array<Record<string, unknown>>) ?? []);
+    } catch (err) {
+      setSheetError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSheetBusy(false);
     }
   };
 
@@ -211,6 +235,36 @@ export default function QCorePracticePage() {
             {worksheetBusy ? "生成中…" : "下载纸笔练习卷（前 30 题）"}
           </button>
           {worksheetError && <p className="mt-2 text-sm text-destructive">{worksheetError}</p>}
+          <div className="mt-4 rounded-xl border border-dashed border-border p-3 text-sm">
+            <div className="font-medium">上传整卷作答照片</div>
+            <p className="mt-1 text-xs text-muted-foreground">
+              PaddleOCR-VL-1.6 整页识别；按题号切块，匹配 QCore 后逐题评分。
+            </p>
+            <input
+              type="file"
+              accept="image/*"
+              disabled={sheetBusy}
+              className="mt-2 text-xs"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) void uploadSheet(file);
+              }}
+            />
+            {sheetBusy && <p className="mt-2 text-xs">识别与评分中（PaddleOCR 可能需要数十秒）…</p>}
+            {sheetError && <p className="mt-2 text-xs text-destructive">{sheetError}</p>}
+            {sheetResults && (
+              <div className="mt-2 space-y-1 text-xs">
+                {sheetResults.map((item, index) => (
+                  <div key={index} className="rounded border px-2 py-1">
+                    第 {String(item.number ?? index + 1)} 题：
+                    {String(item.status ?? "needs_review")}
+                    {item.answer ? ` · 答案 ${String(item.answer)}` : ""}
+                    {item.wrote ? " · 已写入学习证据" : " · 未写入"}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </section>
