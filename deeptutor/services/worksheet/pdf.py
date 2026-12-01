@@ -120,6 +120,7 @@ def _pdf_text(value: Any) -> str:
         lambda m: "√" + (m.group(1) if len(m.group(1)) <= 2 else f"({m.group(1)})"),
         text,
     )
+    text = text.replace(r"^{\circ}", "°")
     text = re.sub(r"\\xrightarrow\s*\{([^{}]*)\}", r"—\1→", text)
     text = re.sub(r"\\xrightarrow", "→", text)
     replacements = {
@@ -135,14 +136,21 @@ def _pdf_text(value: Any) -> str:
     for source, target in replacements.items():
         text = text.replace(source, target)
 
+    # Source Markdown also contains literal Unicode subscripts (H₂C₂O₄).
+    # STSong-Light lacks those glyphs, so convert them back to <sub>.
+    for char, digit in zip("₀₁₂₃₄₅₆₇₈₉", "0123456789"):
+        text = text.replace(char, f"\x01sub\x02{digit}\x03/")
+    for char, digit in zip("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789"):
+        text = text.replace(char, f"\x01sup\x02{digit}\x03/")
+
     # Sub/superscript markers survive XML escaping and become ReportLab tags.
-    def _mark(kind: str, value: str) -> str:
+    def _script(kind: str, value: str) -> str:
         return f"\x01{kind}\x02{value}\x03/"
 
-    text = re.sub(r"_\s*\{([^{}]*)\}", lambda m: _mark("sub", m.group(1)), text)
-    text = re.sub(r"\^\s*\{([^{}]*)\}", lambda m: _mark("sup", m.group(1)), text)
-    text = re.sub(r"_\s*([A-Za-z0-9])", lambda m: _mark("sub", m.group(1)), text)
-    text = re.sub(r"\^\s*([A-Za-z0-9])", lambda m: _mark("sup", m.group(1)), text)
+    text = re.sub(r"_\s*\{([^{}]*)\}", lambda m: _script("sub", m.group(1)), text)
+    text = re.sub(r"\^\s*\{([^{}]*)\}", lambda m: _script("sup", m.group(1)), text)
+    text = re.sub(r"_\s*([A-Za-z0-9])", lambda m: _script("sub", m.group(1)), text)
+    text = re.sub(r"\^\s*([A-Za-z0-9])", lambda m: _script("sup", m.group(1)), text)
     text = re.sub(r"\\[A-Za-z]+\*?", "", text)
 
     escaped = html.escape(text, quote=False)
@@ -187,30 +195,100 @@ def _question_lines(q: dict[str, Any]) -> list[str]:
     return out
 
 
+def _images_flowable(asset_ids: list[str], asset_urls: dict[str, str]) -> Any:
+    images = []
+    for asset_id in asset_ids:
+        image = _image_flowable(asset_id, asset_urls)
+        if image is not None:
+            images.append(image)
+    if not images:
+        return None
+    total = sum(float(getattr(image, "drawWidth", 0)) for image in images)
+    if total > 160 * mm:
+        scale = 160 * mm / total
+        for image in images:
+            image.drawWidth *= scale
+            image.drawHeight *= scale
+    table = Table([images], hAlign="CENTER")
+    table.setStyle(
+        TableStyle(
+            [
+                ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 0),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+            ]
+        )
+    )
+    return table
+
+
+def _table_signature(block: dict[str, Any]) -> tuple:
+    """Shape + header signature. Some QCore units contain the same source table
+    twice (for example a table repeated at a page break); render it once."""
+    rows = int(block.get("n_rows") or 0)
+    cols = int(block.get("n_cols") or 0)
+    header = []
+    for cell in block.get("cells") or []:
+        if cell.get("row_index") == 0:
+            header.append((cell.get("col_index"), str(cell.get("content") or "")))
+    return (rows, cols, tuple(sorted(header)))
+
+
 def _question_items(q: dict[str, Any]) -> list[tuple[str, Any]]:
     """Return ordered items: text, image, or table."""
     out: list[tuple[str, Any]] = []
+    seen_tables: set[tuple] = set()
     content = q.get("content") or {}
     for material in content.get("materials") or []:
+        pending_images: list[str] = []
         for block in material.get("blocks") or []:
             if block.get("kind") == "image" and block.get("asset_id"):
-                out.append(("image", str(block["asset_id"])))
-            elif block.get("kind") == "table":
-                out.append(("table", block))
+                pending_images.append(str(block["asset_id"]))
+                continue
+            if pending_images:
+                out.append(("images", pending_images))
+                pending_images = []
+            if block.get("kind") == "table":
+                sig = _table_signature(block)
+                if sig not in seen_tables:
+                    seen_tables.add(sig)
+                    out.append(("table", block))
             else:
                 text = _pdf_text(block).strip()
                 if text and text not in {"---", "***"}:
                     out.append(("text", text))
+        if pending_images:
+            out.append(("images", pending_images))
     for body in content.get("bodies") or []:
+        pending_images = []
         for block in body.get("stem_blocks") or []:
             if block.get("kind") == "image" and block.get("asset_id"):
-                out.append(("image", str(block["asset_id"])))
-            elif block.get("kind") == "table":
-                out.append(("table", block))
+                pending_images.append(str(block["asset_id"]))
+                continue
+            if pending_images:
+                out.append(("images", pending_images))
+                pending_images = []
+            if block.get("kind") == "table":
+                sig = _table_signature(block)
+                if sig not in seen_tables:
+                    seen_tables.add(sig)
+                    out.append(("table", block))
             else:
                 text = _pdf_text(block).strip()
                 if text and text not in {"---", "***"}:
                     out.append(("text", text))
+        if pending_images:
+            out.append(("images", pending_images))
+        body_tables = [b for b in body.get("stem_blocks") or [] if b.get("kind") == "table"]
+        table_labels = {
+            str(cell.get("content") or "").strip()
+            for table in body_tables
+            for cell in table.get("cells") or []
+            if cell.get("col_index") == 0
+        }
+        option_texts: list[tuple[str, str]] = []
         for option in body.get("options") or []:
             label = str(option.get("label") or "").strip()
             texts = [
@@ -219,9 +297,16 @@ def _question_items(q: dict[str, Any]) -> list[tuple[str, Any]]:
                 if block.get("kind") not in {"image", "table"}
             ]
             text = " ".join(t for t in texts if t)
-            text = _option_text(label, text)
-            if label or text:
-                out.append(("text", f"{label}. {text}".strip()))
+            option_texts.append((label, text))
+        table_owns_options = bool(table_labels) and all(
+            (not text or text == label) and label in table_labels
+            for label, text in option_texts
+        )
+        if not table_owns_options:
+            for label, text in option_texts:
+                text = _option_text(label, text)
+                if label or text:
+                    out.append(("text", f"{label}. {text}".strip()))
     return out
 
 
@@ -261,15 +346,27 @@ def _image_flowable(asset_id: str, asset_urls: dict[str, str]) -> Any:
         with urlopen(url, timeout=10) as response:
             data = response.read(8 * 1024 * 1024)
         image = Image(BytesIO(data))
-        max_width = 85 * mm
-        max_height = 80 * mm
-        scale = min(
-            1.0,
-            max_width / image.imageWidth if image.imageWidth else 1.0,
-            max_height / image.imageHeight if image.imageHeight else 1.0,
+        # Original PDF regions carry the intended print size. The asset id
+        # encodes the source bbox; scale that region, not the cropped bitmap,
+        # so a small instrument icon does not become a full-width image.
+        bbox = re.search(
+            r"img_in_image_box_(\d+)_(\d+)_(\d+)_(\d+)", asset_id
         )
-        image.drawWidth = image.imageWidth * scale
-        image.drawHeight = image.imageHeight * scale
+        if bbox:
+            x1, y1, x2, y2 = (int(v) for v in bbox.groups())
+            source_w = max(1, x2 - x1)
+            source_h = max(1, y2 - y1)
+            scale = min(0.16, 85 * mm / source_w, 80 * mm / source_h)
+            image.drawWidth = source_w * scale
+            image.drawHeight = source_h * scale
+        else:
+            scale = min(
+                1.0,
+                85 * mm / image.imageWidth if image.imageWidth else 1.0,
+                80 * mm / image.imageHeight if image.imageHeight else 1.0,
+            )
+            image.drawWidth = image.imageWidth * scale
+            image.drawHeight = image.imageHeight * scale
         image.hAlign = "CENTER"
         return image
     except Exception:
@@ -306,6 +403,14 @@ def build_worksheet_pdf(
         for kind, value in _question_items(q):
             if kind == "image":
                 flowable = _image_flowable(value, asset_urls)
+                if flowable is not None:
+                    story.append(flowable)
+                    story.append(Spacer(1, 1.5 * mm))
+                else:
+                    story.append(Paragraph("[图片未解析]", small_style))
+                continue
+            if kind == "images":
+                flowable = _images_flowable(value, asset_urls)
                 if flowable is not None:
                     story.append(flowable)
                     story.append(Spacer(1, 1.5 * mm))
