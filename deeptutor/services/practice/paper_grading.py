@@ -68,6 +68,19 @@ def grade_answers(detail: dict[str, Any], user_answers: dict[str, str]) -> dict[
             "reason": "QCore answer has an unresolved source_conflict",
             "confidence": 0.0,
         }
+    if any(
+        isinstance(answer, dict)
+        and (
+            str(answer.get("answer_type") or "") == "composite"
+            or any(isinstance(v, dict) for v in (answer.get("answer_value") or []))
+        )
+        for answer in answers
+    ):
+        return {
+            "status": "needs_review",
+            "reason": "QCore answer is composite; requires per-sub-question review",
+            "confidence": 0.0,
+        }
     values: list[str] = []
     for answer in answers:
         values.extend(_answer_values(answer) if isinstance(answer, dict) else [str(answer)])

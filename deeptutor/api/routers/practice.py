@@ -308,6 +308,17 @@ def _home_data_dir(name: str) -> Path:
     return home / "data" / name
 
 
+def _unknown_photo_dir() -> Path:
+    path = Path(
+        os.environ.get(
+            "QCORE_UNKNOWN_PHOTO_DIR",
+            str(_home_data_dir("photo_unknown")),
+        )
+    )
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def _worksheet_dir() -> Path:
     path = Path(
         os.environ.get("QCORE_WORKSHEET_DIR", str(_home_data_dir("worksheets")))
@@ -574,15 +585,15 @@ def _extract_explicit_answer(text: str) -> str:
 
     text = text or ""
     for pattern in (
-        r"(?:答案|(?<!回)答|answer)\s*[:：]\s*([A-H](?:\s*[,，、]?\s*[A-H])*)",
-        r"(?:选|choose|selected)\s*[:：]?\s*([A-H](?:\s*[,，、]?\s*[A-H])*)",
+        r"(?:答案|(?<!回)(?<!解)答|answer)\s*[:：]\s*([A-H](?:\s*[,，、]?\s*[A-H])*)\s*(?=\n|$)",
+        r"(?:选|choose|selected)\s*[:：]?\s*([A-H](?:\s*[,，、]?\s*[A-H])*)\s*(?=\n|$)",
     ):
         match = re.search(pattern, text, re.IGNORECASE)
         if match:
             return match.group(1).replace(" ", "").replace("，", ",").replace("、", ",")
     # Fill/subjective answers: keep the explicit answer line after the marker.
     match = re.search(
-        r"(?:答案|(?<!回)答|answer)\s*[:：]\s*([^\n]{1,300})",
+        r"(?:答案|(?<!回)(?<!解)答|answer)\s*[:：]\s*([^\n]{1,300})",
         text,
         re.IGNORECASE,
     )
@@ -613,6 +624,10 @@ async def submit_qcore_paper_ocr_sheet(
     content = await file.read()
     if len(content) > 30 * 1024 * 1024:
         raise HTTPException(413, "image too large")
+    if not sheet_id:
+        sheet_id = hashlib.sha256(content).hexdigest()[:16]
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", sheet_id):
+        raise HTTPException(400, "invalid sheet_id")
     ocr = _tsc_ocr(content, file.filename or "sheet.jpg")
     text = _clean_ocr_text(str((ocr or {}).get("text") or ""))
     blocks = _split_question_blocks(text)
@@ -845,12 +860,7 @@ async def submit_qcore_question_photo(
     session_id = None
     if detail is None:
         session_id = uuid.uuid4().hex
-        target = Path(
-            os.environ.get(
-                "QCORE_UNKNOWN_PHOTO_DIR",
-                str(_home_data_dir("photo_unknown")),
-            )
-        )
+        target = _unknown_photo_dir()
         target.mkdir(parents=True, exist_ok=True)
         (target / f"{session_id}.json").write_text(
             json.dumps(
@@ -884,7 +894,7 @@ async def get_unknown_question_photo(
 ):
     if not re.fullmatch(r"[a-f0-9]{32}", session_id):
         raise HTTPException(400, "invalid unknown session id")
-    target = _home_data_dir("photo_unknown") / f"{session_id}.json"
+    target = _unknown_photo_dir() / f"{session_id}.json"
     if not target.is_file():
         raise HTTPException(404, "unknown session not found")
     return json.loads(target.read_text(encoding="utf-8"))
@@ -897,7 +907,7 @@ async def rematch_unknown_question_photo(
 ):
     if not re.fullmatch(r"[a-f0-9]{32}", session_id):
         raise HTTPException(400, "invalid unknown session id")
-    target = _home_data_dir("photo_unknown") / f"{session_id}.json"
+    target = _unknown_photo_dir() / f"{session_id}.json"
     if not target.is_file():
         raise HTTPException(404, "unknown session not found")
     data = json.loads(target.read_text(encoding="utf-8"))

@@ -278,6 +278,22 @@ def test_extract_answer_keeps_compact_multi_choice() -> None:
     assert practice._extract_explicit_answer("请回答：A、B两地的距离") == ""
 
 
+def test_composite_fill_answer_requires_review() -> None:
+    from deeptutor.services.practice.paper_grading import grade_answers
+
+    detail = {
+        "question_type": "fill_blank",
+        "answers": [
+            {
+                "answer_type": "composite",
+                "answer_value": [{"value_text": "0.6", "sub_label": "(1)"}],
+            }
+        ],
+    }
+    result = grade_answers(detail, {"ocr": "0.6"})
+    assert result["status"] == "needs_review"
+
+
 def test_split_question_blocks() -> None:
     blocks = practice._split_question_blocks("1. 第一题\n答案：A\n2. 第二题\n答案：B")
     assert [n for n, _ in blocks] == [1, 2]

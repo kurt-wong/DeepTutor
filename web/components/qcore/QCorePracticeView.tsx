@@ -1,8 +1,7 @@
 "use client";
 
 // B-2 Spike — QCore 题目的 Practice 作答视图（结构保真）。
-// 硬边界：review_only 下揭示=学生对照原题自检；answers/explanation 内容
-// 一律不渲染（仅显示 API 的可见性 note），submitted 不作答案授权。
+// 答案/详解是教学内容：默认不渲染，用户点击揭示后渲染；submitted 不作答案授权。
 import { useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { BlockView, QuestionContent } from "@/components/qcore/QCoreBlocks";
@@ -208,7 +207,31 @@ export function QCorePracticeView({
             <div>
               <div className="text-xs font-medium text-muted-foreground mb-1">QCore 答案</div>
               {question.answers.length > 0 ? (
-                <AnswerValue value={question.answers} />
+                <div className="space-y-2">
+                  <AnswerValue value={question.answers} />
+                  {question.answers.some(
+                    (item) =>
+                      item &&
+                      typeof item === "object" &&
+                      (item as Record<string, unknown>).answer_conflict === "source_conflict",
+                  ) && (
+                    <div className="rounded border border-amber-300 bg-amber-50 p-2 text-xs">
+                      <div className="font-medium">源文件答案冲突，未裁定</div>
+                      {question.answers.map((item, index) => {
+                        if (!item || typeof item !== "object") return null;
+                        const record = item as Record<string, unknown>;
+                        const statements = Array.isArray(record.statements) ? record.statements : [];
+                        return statements.length > 0 ? (
+                          <ul key={index} className="mt-1 list-disc pl-5">
+                            {statements.map((statement, statementIndex) => (
+                              <li key={statementIndex}><AnswerValue value={statement} /></li>
+                            ))}
+                          </ul>
+                        ) : null;
+                      })}
+                    </div>
+                  )}
+                </div>
               ) : (
                 <p className="text-xs text-muted-foreground">{question.answersNote ?? "无答案"}</p>
               )}
