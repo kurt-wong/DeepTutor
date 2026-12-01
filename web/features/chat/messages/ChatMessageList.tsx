@@ -618,7 +618,7 @@ export function GeneratedFileCards({
         // Generated media renders inline; other MIME types use a file card.
         if (mime.startsWith("image/") && mediaSrc) {
           return (
-            <div key={key} className="w-full max-w-[min(520px,90%)]">
+            <div key={`${key}-${i}`} className="w-full max-w-[min(760px,100%)]">
               <button
                 type="button"
                 onClick={onOpen ? () => onOpen(a) : undefined}
@@ -629,7 +629,7 @@ export function GeneratedFileCards({
                   src={mediaSrc}
                   alt={filename}
                   loading="lazy"
-                  className="block max-h-[360px] w-full bg-[var(--background)] object-contain"
+                  className="block max-h-[min(70vh,600px)] w-full bg-[var(--background)] object-contain"
                 />
                 <span className="flex items-center justify-between gap-2 px-3 py-2">
                   <span className="min-w-0">
