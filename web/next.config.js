@@ -44,7 +44,15 @@ function localNetworkHosts() {
   return hosts;
 }
 
-const SETTINGS_DIR = path.resolve(__dirname, "..", "data", "user", "settings");
+const RUNTIME_HOME = firstNonEmpty(
+  process.env.DEEPTUTOR_HOME,
+  path.resolve(__dirname, ".."),
+);
+// Keep the frontend's settings source of truth aligned with the backend's
+// runtime home. Reading the checkout-root data/ directory while the backend
+// runs under DEEPTUTOR_HOME is how an old backend_port (8002) leaked into a
+// fresh frontend and produced draft/session errors.
+const SETTINGS_DIR = path.resolve(RUNTIME_HOME, "data", "user", "settings");
 const SYSTEM_SETTINGS = readJsonFile(path.join(SETTINGS_DIR, "system.json"));
 const AUTH_SETTINGS = readJsonFile(path.join(SETTINGS_DIR, "auth.json"));
 const BACKEND_PORT = firstNonEmpty(
