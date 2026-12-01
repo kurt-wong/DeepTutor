@@ -19,9 +19,23 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
-from reportlab.platypus import Image, PageBreak, Paragraph, SimpleDocTemplate, Spacer
+from reportlab.platypus import Flowable, Image, PageBreak, Paragraph, SimpleDocTemplate, Spacer
 
 pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+
+
+class _PageMarker(Flowable):
+    """Record the actual page where a question starts during PDF layout."""
+
+    def __init__(self, item: dict[str, Any]):
+        super().__init__()
+        self.item = item
+
+    def wrap(self, availWidth, availHeight):
+        return (0, 0)
+
+    def draw(self):
+        self.item["page"] = self.canv.getPageNumber()
 
 
 def _text(value: Any) -> str:
@@ -141,7 +155,9 @@ def build_worksheet_pdf(
     for index, q in enumerate(questions, 1):
         qid = str(q.get("question_id") or "")
         rid = str(q.get("revision_id") or "")
-        meta.append({"order": index, "question_id": qid, "revision_id": rid, "page": None})
+        item = {"order": index, "question_id": qid, "revision_id": rid, "page": None}
+        meta.append(item)
+        story.append(_PageMarker(item))
         heading = f"{index}. {q.get('question_type', '')}  {q.get('printed_number') or ''}".strip()
         story.append(Paragraph(heading, body_style))
         for kind, value in _question_items(q):
@@ -186,13 +202,6 @@ def build_worksheet_pdf(
         from pypdf import PdfReader
 
         reader = PdfReader(str(out))
-        page_texts = [page.extract_text() or "" for page in reader.pages]
-        for item in meta:
-            prefix = f"{item['order']}."
-            for page_number, text in enumerate(page_texts, 1):
-                if re.search(rf"(?m)^\s*{re.escape(prefix)}\s", text):
-                    item["page"] = page_number
-                    break
         pages = len(reader.pages)
     except Exception:
         pages = None

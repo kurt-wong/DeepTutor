@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import hashlib
 import io
 import json
 import os
@@ -302,8 +303,15 @@ async def proxy_qcore_question(
     return detail
 
 
+def _home_data_dir(name: str) -> Path:
+    home = Path(os.environ.get("DEEPTUTOR_HOME", "."))
+    return home / "data" / name
+
+
 def _worksheet_dir() -> Path:
-    path = Path(os.environ.get("QCORE_WORKSHEET_DIR", "data/worksheets"))
+    path = Path(
+        os.environ.get("QCORE_WORKSHEET_DIR", str(_home_data_dir("worksheets")))
+    )
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -430,7 +438,7 @@ async def submit_qcore_paper(
 async def submit_qcore_paper_ocr(
     question_id: str = Form(...),
     revision_id: str | None = Form(default=None),
-    confidence: float = Form(default=0.0),
+    confidence: float | None = Form(default=None),
     file: UploadFile = File(...),
     payload: TokenPayload = Depends(require_auth),
 ):
@@ -447,6 +455,14 @@ async def submit_qcore_paper_ocr(
         raise HTTPException(413, "image too large")
     ocr = _tsc_ocr(content, file.filename or "answer.jpg")
     text = _clean_ocr_text(str((ocr or {}).get("text") or ""))
+    if confidence is not None and confidence < 0.5:
+        return {
+            "status": "needs_review",
+            "reason": f"caller confidence {confidence:.3f} below 0.5",
+            "ocr_engine": (ocr or {}).get("engine"),
+            "ocr_text": text[:4000],
+            "wrote": False,
+        }
     answer = _extract_explicit_answer(text)
     if not answer:
         return {
@@ -475,7 +491,7 @@ async def submit_qcore_paper_ocr(
             "explanation_blocks": detail.get("explanation_blocks") or [],
             "wrote": False,
         }
-    request_id = f"paper-ocr-{uuid.uuid4().hex}"
+    request_id = f"paper-ocr-{question_id}-{hashlib.sha256(content).hexdigest()[:24]}"
     knowledge = (detail.get("knowledge_mappings") or [{}])[0].get("node_id", "")
     outcome = QcLearningStore().record_graded_submission(
         question_id,
@@ -558,21 +574,25 @@ def _extract_explicit_answer(text: str) -> str:
 
     text = text or ""
     for pattern in (
-        r"(?:答案|答|answer)\s*[:：]\s*([A-D](?:\s*[,，、]\s*[A-D])*)",
-        r"(?:选|choose|selected)\s*[:：]?\s*([A-D](?:\s*[,，、]\s*[A-D])*)",
+        r"(?:答案|(?<!回)答|answer)\s*[:：]\s*([A-H](?:\s*[,，、]?\s*[A-H])*)",
+        r"(?:选|choose|selected)\s*[:：]?\s*([A-H](?:\s*[,，、]?\s*[A-H])*)",
     ):
         match = re.search(pattern, text, re.IGNORECASE)
         if match:
             return match.group(1).replace(" ", "").replace("，", ",").replace("、", ",")
     # Fill/subjective answers: keep the explicit answer line after the marker.
-    match = re.search(r"(?:答案|答|answer)\s*[:：]\s*([^\n]{1,300})", text, re.IGNORECASE)
+    match = re.search(
+        r"(?:答案|(?<!回)答|answer)\s*[:：]\s*([^\n]{1,300})",
+        text,
+        re.IGNORECASE,
+    )
     if match:
         return match.group(1).strip()
-    # A photo containing only the answer (e.g. "B") is still explicit enough.
+    # A photo containing only the answer (e.g. "AB") is still explicit enough.
     compact = [line.strip() for line in text.splitlines() if line.strip()]
     if compact and len(compact) <= 2:
         joined = " ".join(compact)
-        match = re.fullmatch(r"([A-D](?:\s*[,，、]\s*[A-D])*)", joined, re.IGNORECASE)
+        match = re.fullmatch(r"([A-H](?:\s*[,，、]?\s*[A-H])*)", joined, re.IGNORECASE)
         if match:
             return match.group(1).replace(" ", "").replace("，", ",").replace("、", ",")
     return ""
@@ -581,7 +601,7 @@ def _extract_explicit_answer(text: str) -> str:
 @router.post("/qcore/paper/ocr-sheet")
 async def submit_qcore_paper_ocr_sheet(
     file: UploadFile = File(...),
-    confidence: float = Form(default=0.0),
+    confidence: float | None = Form(default=None),
     sheet_id: str | None = Form(default=None),
     page: int = Form(default=1),
     payload: TokenPayload = Depends(require_auth),
@@ -596,6 +616,16 @@ async def submit_qcore_paper_ocr_sheet(
     ocr = _tsc_ocr(content, file.filename or "sheet.jpg")
     text = _clean_ocr_text(str((ocr or {}).get("text") or ""))
     blocks = _split_question_blocks(text)
+    if confidence is not None and confidence < 0.5:
+        return {
+            "ocr_engine": (ocr or {}).get("engine"),
+            "ocr_text": text[:8000],
+            "block_count": len(blocks),
+            "results": [],
+            "graded": 0,
+            "needs_review": len(blocks),
+            "reason": f"caller confidence {confidence:.3f} below 0.5",
+        }
     results = []
     for number, block in blocks[:30]:
         if number == 0:
@@ -627,6 +657,7 @@ async def submit_qcore_paper_ocr_sheet(
             })
             continue
         qid = str(top["question_id"])
+        candidate_revision = str(top.get("revision_id") or "")
         response = _qcore_proxy_get(
             f"/student/questions/{_urlparse.quote(qid)}",
             {"X-QCore-Teaching-Content": "true"},
@@ -635,6 +666,15 @@ async def submit_qcore_paper_ocr_sheet(
             results.append({"number": number, "status": "needs_review", "reason": "QCore detail unavailable"})
             continue
         detail = json.loads(response.body.decode("utf-8"))
+        if candidate_revision and candidate_revision != str(detail.get("revision_id")):
+            results.append({
+                "number": number,
+                "question_id": qid,
+                "status": "needs_review",
+                "reason": "matched revision is not the current published revision",
+                "wrote": False,
+            })
+            continue
         grade = grade_answers(detail, {"ocr": answer})
         if grade["status"] == "needs_review":
             results.append({
@@ -647,7 +687,11 @@ async def submit_qcore_paper_ocr_sheet(
                 "wrote": False,
             })
             continue
-        request_id = f"paper-sheet-{uuid.uuid4().hex}-{number}"
+        request_id = (
+            f"paper-sheet-{sheet_id}-{page}-{qid}"
+            if sheet_id
+            else f"paper-sheet-{uuid.uuid4().hex}-{number}"
+        )
         knowledge = (detail.get("knowledge_mappings") or [{}])[0].get("node_id", "")
         outcome = QcLearningStore().record_graded_submission(
             qid,
@@ -715,7 +759,7 @@ async def get_qcore_paper_sheet(
 
 
 def _sheet_dir() -> Path:
-    path = Path(os.environ.get("QCORE_SHEET_DIR", "data/paper_sheets"))
+    path = Path(os.environ.get("QCORE_SHEET_DIR", str(_home_data_dir("paper_sheets"))))
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -801,7 +845,12 @@ async def submit_qcore_question_photo(
     session_id = None
     if detail is None:
         session_id = uuid.uuid4().hex
-        target = Path(os.environ.get("QCORE_UNKNOWN_PHOTO_DIR", "data/photo_unknown"))
+        target = Path(
+            os.environ.get(
+                "QCORE_UNKNOWN_PHOTO_DIR",
+                str(_home_data_dir("photo_unknown")),
+            )
+        )
         target.mkdir(parents=True, exist_ok=True)
         (target / f"{session_id}.json").write_text(
             json.dumps(
@@ -824,6 +873,40 @@ async def submit_qcore_question_photo(
         "matched": detail is not None,
         "question": detail,
         "unknown_session_id": session_id,
+        "created_learning_record": False,
+    }
+
+
+@router.get("/qcore/photo/unknown/{session_id}")
+async def get_unknown_question_photo(
+    session_id: str,
+    payload: TokenPayload = Depends(require_auth),
+):
+    if not re.fullmatch(r"[a-f0-9]{32}", session_id):
+        raise HTTPException(400, "invalid unknown session id")
+    target = _home_data_dir("photo_unknown") / f"{session_id}.json"
+    if not target.is_file():
+        raise HTTPException(404, "unknown session not found")
+    return json.loads(target.read_text(encoding="utf-8"))
+
+
+@router.post("/qcore/photo/unknown/{session_id}/rematch")
+async def rematch_unknown_question_photo(
+    session_id: str,
+    payload: TokenPayload = Depends(require_auth),
+):
+    if not re.fullmatch(r"[a-f0-9]{32}", session_id):
+        raise HTTPException(400, "invalid unknown session id")
+    target = _home_data_dir("photo_unknown") / f"{session_id}.json"
+    if not target.is_file():
+        raise HTTPException(404, "unknown session not found")
+    data = json.loads(target.read_text(encoding="utf-8"))
+    match = _tsc_search_text(str(data.get("ocr_text") or ""))
+    return {
+        "session_id": session_id,
+        "decision": match.get("decision"),
+        "candidates": (match.get("candidates") or [])[:5],
+        "matched": _confirm_match(match) is not None,
         "created_learning_record": False,
     }
 

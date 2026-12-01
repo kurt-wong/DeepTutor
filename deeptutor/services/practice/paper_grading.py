@@ -24,7 +24,7 @@ def _answer_values(answer: dict[str, Any]) -> list[str]:
     if isinstance(value, str):
         values = [value]
     elif isinstance(value, list):
-        values = [str(v) for v in value]
+        values = [str(v) for v in value if v is not None and str(v).strip()]
     else:
         values = []
     for statement in answer.get("statements") or []:
@@ -38,8 +38,14 @@ def _choices(values: list[str]) -> list[str]:
     labels = []
     for value in values:
         for part in re.split(r"[,;、\s]+", value):
-            if part:
-                labels.append(part.strip().upper())
+            part = part.strip().upper()
+            if not part:
+                continue
+            # A student may write "AB" for a multi-choice answer.
+            if re.fullmatch(r"[A-H]{2,}", part):
+                labels.extend(list(part))
+            else:
+                labels.append(part)
     return labels
 
 
@@ -52,6 +58,16 @@ def grade_answers(detail: dict[str, Any], user_answers: dict[str, str]) -> dict[
     """
     qtype = str(detail.get("question_type") or "")
     answers = detail.get("answers") or []
+    if any(
+        isinstance(answer, dict)
+        and str(answer.get("answer_conflict") or "") == "source_conflict"
+        for answer in answers
+    ):
+        return {
+            "status": "needs_review",
+            "reason": "QCore answer has an unresolved source_conflict",
+            "confidence": 0.0,
+        }
     values: list[str] = []
     for answer in answers:
         values.extend(_answer_values(answer) if isinstance(answer, dict) else [str(answer)])

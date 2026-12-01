@@ -123,7 +123,7 @@ export default function QCorePracticePage() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           question_ids: filtered.slice(0, 30).map((i) => i.questionId),
-          title: `QCore 练习卷 · ${filtered.length} 题`,
+          title: `QCore 练习卷 · ${Math.min(30, filtered.length)} 题`,
         }),
       });
       const body = await response.json();

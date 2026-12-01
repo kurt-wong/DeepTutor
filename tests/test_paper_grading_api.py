@@ -249,6 +249,35 @@ def test_recommendations_use_real_evidence(monkeypatch) -> None:
     assert body["recommendations"][0]["question_id"] == "q1"
 
 
+def test_multi_choice_accepts_compact_letters() -> None:
+    from deeptutor.services.practice.paper_grading import grade_answers
+
+    detail = {
+        "question_type": "multi_choice",
+        "answers": [{"answer_type": "multi_choice", "answer_value": ["A", "B"]}],
+    }
+    assert grade_answers(detail, {"ocr": "AB"})["status"] == "correct"
+    assert grade_answers(detail, {"ocr": "A、B"})["status"] == "correct"
+    assert grade_answers(detail, {"ocr": "A"})["status"] == "incorrect"
+
+
+def test_source_conflict_requires_review() -> None:
+    from deeptutor.services.practice.paper_grading import grade_answers
+
+    detail = {
+        "question_type": "multi_choice",
+        "answers": [{"answer_type": "fill_blank", "answer_value": [None], "answer_conflict": "source_conflict", "statements": [{"value_text": "ABD"}, {"value_text": "C正确"}]}],
+    }
+    result = grade_answers(detail, {"ocr": "ABD"})
+    assert result["status"] == "needs_review"
+    assert "source_conflict" in result["reason"]
+
+
+def test_extract_answer_keeps_compact_multi_choice() -> None:
+    assert practice._extract_explicit_answer("答案：AB") == "AB"
+    assert practice._extract_explicit_answer("请回答：A、B两地的距离") == ""
+
+
 def test_split_question_blocks() -> None:
     blocks = practice._split_question_blocks("1. 第一题\n答案：A\n2. 第二题\n答案：B")
     assert [n for n, _ in blocks] == [1, 2]
