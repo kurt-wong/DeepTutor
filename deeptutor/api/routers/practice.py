@@ -282,7 +282,8 @@ async def proxy_qcore_question(
 ):
     path = f"/student/questions/{_urlparse.quote(question_id)}"
     # Teaching content is a presentation concern: DT receives the facts and
-    # decides when to reveal them. The QCore default remains review_only.
+    # decides when to reveal them. QCore now returns answers for published
+    # revisions; the header is kept as a compatibility no-op.
     teaching_headers = {"X-QCore-Teaching-Content": "true"}
     detail = _qcore_proxy_get(path, teaching_headers)
     if detail.status_code != 200:
@@ -305,6 +306,29 @@ def _worksheet_dir() -> Path:
     path = Path(os.environ.get("QCORE_WORKSHEET_DIR", "data/worksheets"))
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def _worksheet_asset_urls() -> dict[str, str]:
+    """Asset-map is auxiliary display metadata; missing images stay textual."""
+    map_path = Path(
+        os.environ.get(
+            "QCORE_ASSET_MAP",
+            "web/lib/qcore-adapter/asset-map-current.json",
+        )
+    )
+    if not map_path.is_file():
+        return {}
+    try:
+        data = json.loads(map_path.read_text(encoding="utf-8"))
+        entries = data.get("entries") or {}
+        base = os.environ.get("QCORE_ASSET_BASE", "http://127.0.0.1:8812").rstrip("/")
+        return {
+            str(asset_id): f"{base}/{_urlparse.quote(str(entry.get('url_path') or ''))}"
+            for asset_id, entry in entries.items()
+            if entry.get("url_path")
+        }
+    except (OSError, ValueError):
+        return {}
 
 
 @router.post("/qcore/worksheets")
@@ -331,7 +355,12 @@ async def create_qcore_worksheet(
         raise HTTPException(502, "no readable QCore questions for worksheet")
     worksheet_id = uuid.uuid4().hex
     out = _worksheet_dir() / f"{worksheet_id}.pdf"
-    sidecar = build_worksheet_pdf(questions, out, title=body.title)
+    sidecar = build_worksheet_pdf(
+        questions,
+        out,
+        title=body.title,
+        asset_urls=_worksheet_asset_urls(),
+    )
     return {
         "worksheet_id": worksheet_id,
         "download_url": f"/api/question-notebook/practice/qcore/worksheets/{worksheet_id}.pdf",
@@ -417,7 +446,7 @@ async def submit_qcore_paper_ocr(
     if len(content) > 30 * 1024 * 1024:
         raise HTTPException(413, "image too large")
     ocr = _tsc_ocr(content, file.filename or "answer.jpg")
-    text = str((ocr or {}).get("text") or "")
+    text = _clean_ocr_text(str((ocr or {}).get("text") or ""))
     answer = _extract_explicit_answer(text)
     if not answer:
         return {
@@ -480,6 +509,7 @@ def _tsc_ocr(content: bytes, filename: str) -> dict:
             headers={"X-TSC-Token": token},
             files={"file": (filename, content, "image/jpeg")},
             timeout=240,
+            proxies={"http": None, "https": None},
         )
     except requests.RequestException as exc:
         raise HTTPException(502, f"TSC OCR unreachable: {exc}") from exc
@@ -487,6 +517,20 @@ def _tsc_ocr(content: bytes, filename: str) -> dict:
         raise HTTPException(502, f"TSC OCR failed: HTTP {response.status_code}")
     data = response.json()
     return data.get("ocr") or {}
+
+
+def _clean_ocr_text(text: str) -> str:
+    """Turn PaddleOCR HTML/Markdown wrappers into searchable plain text."""
+    import html
+    import re
+
+    text = html.unescape(text or "")
+    text = re.sub(r"<img[^>]*>", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", text)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
 
 
 def _process_steps(text: str) -> list[str]:
@@ -550,7 +594,7 @@ async def submit_qcore_paper_ocr_sheet(
     if len(content) > 30 * 1024 * 1024:
         raise HTTPException(413, "image too large")
     ocr = _tsc_ocr(content, file.filename or "sheet.jpg")
-    text = str((ocr or {}).get("text") or "")
+    text = _clean_ocr_text(str((ocr or {}).get("text") or ""))
     blocks = _split_question_blocks(text)
     results = []
     for number, block in blocks[:30]:
@@ -704,12 +748,84 @@ def _tsc_search_text(text: str) -> dict:
             headers={"X-TSC-Token": token},
             json={"text": text, "use_llm": False},
             timeout=120,
+            proxies={"http": None, "https": None},
         )
     except requests.RequestException as exc:
         raise HTTPException(502, f"TSC text match unreachable: {exc}") from exc
     if response.status_code != 200:
         raise HTTPException(502, f"TSC text match failed: HTTP {response.status_code}")
     return response.json()
+
+
+def _confirm_match(match: dict) -> dict | None:
+    candidates = match.get("candidates") or []
+    if not candidates:
+        return None
+    best = candidates[0]
+    score = float(best.get("score") or 0.0)
+    if score >= 0.55 or str(match.get("decision") or "") == "high_confidence":
+        return best
+    return None
+
+
+@router.post("/qcore/photo/question")
+async def submit_qcore_question_photo(
+    file: UploadFile = File(...),
+    payload: TokenPayload = Depends(require_auth),
+):
+    """Identify a *question* photo and return teaching facts.
+
+    This path never creates an attempt/error record: merely photographing a
+    question does not prove the user answered it. Unmatched photos are stored as
+    an explicit Unknown Session for follow-up explanation.
+    """
+    content = await file.read()
+    if len(content) > 30 * 1024 * 1024:
+        raise HTTPException(413, "image too large")
+    ocr = _tsc_ocr(content, file.filename or "question.jpg")
+    text = _clean_ocr_text(str((ocr or {}).get("text") or "")).strip()
+    if not text:
+        raise HTTPException(422, "OCR returned no question text")
+    match = _tsc_search_text(text)
+    candidates = (match.get("candidates") or [])[:5]
+    best = _confirm_match(match)
+    detail = None
+    if best and best.get("question_id"):
+        path = f"/student/questions/{_urlparse.quote(str(best['question_id']))}"
+        response = _qcore_proxy_get(path, {"X-QCore-Teaching-Content": "true"})
+        if response.status_code == 200:
+            try:
+                detail = json.loads(response.body.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                detail = None
+    session_id = None
+    if detail is None:
+        session_id = uuid.uuid4().hex
+        target = Path(os.environ.get("QCORE_UNKNOWN_PHOTO_DIR", "data/photo_unknown"))
+        target.mkdir(parents=True, exist_ok=True)
+        (target / f"{session_id}.json").write_text(
+            json.dumps(
+                {
+                    "session_id": session_id,
+                    "ocr_text": text[:12000],
+                    "candidates": candidates,
+                    "decision": match.get("decision"),
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+    return {
+        "ocr_engine": (ocr or {}).get("engine"),
+        "ocr_text": text[:8000],
+        "decision": match.get("decision"),
+        "candidates": candidates,
+        "matched": detail is not None,
+        "question": detail,
+        "unknown_session_id": session_id,
+        "created_learning_record": False,
+    }
 
 
 @router.get("/qcore/worksheets/{worksheet_id}.pdf")
@@ -849,6 +965,86 @@ def _verify_current_revision(question_id: str, revision_id: str) -> None:
             409,
             f"revision mismatch: submitted {revision_id[:8]}… but current is {current[:8]}…",
         )
+
+
+@router.get("/qcore/mastery/summary")
+async def qcore_mastery_summary(payload: TokenPayload = Depends(require_auth)):
+    """Real evidence-backed mastery projection, grouped by QCore knowledge node."""
+    from deeptutor.services.practice.qc_learning import QcLearningStore
+
+    store = QcLearningStore()
+    evidence = store.evidence()
+    errors = store.errors()
+    nodes: dict[str, dict] = {}
+    unmapped = 0
+    for item in evidence:
+        result = str(getattr(item, "result", "") or "")
+        if result not in {"correct", "incorrect", "partial"}:
+            continue
+        node_id = str(getattr(item, "knowledge_point_id", "") or "")
+        if not node_id:
+            unmapped += 1
+            node_id = "__unmapped__"
+        node = nodes.setdefault(
+            node_id,
+            {"knowledge_point_id": node_id, "correct": 0, "partial": 0, "incorrect": 0, "evidence": 0},
+        )
+        node[result] += 1
+        node["evidence"] += 1
+    for node in nodes.values():
+        total = node["evidence"]
+        node["mastery"] = round((node["correct"] + 0.5 * node["partial"]) / total, 4) if total else None
+        node["evidence_backed"] = total >= 2
+    error_counts: dict[str, int] = {}
+    for error in errors:
+        node_id = str(getattr(error, "knowledge_point_id", "") or "__unmapped__")
+        error_counts[node_id] = error_counts.get(node_id, 0) + 1
+    return {
+        "source": "qc_learning_evidence",
+        "total_evidence": sum(n["evidence"] for n in nodes.values()),
+        "unmapped_evidence": unmapped,
+        "nodes": sorted(nodes.values(), key=lambda n: (-n["evidence"], n["knowledge_point_id"])),
+        "errors_by_node": error_counts,
+        "note": "mastery is an evidence ratio, not a probability of correctness",
+    }
+
+
+@router.get("/qcore/recommendations")
+async def qcore_recommendations(payload: TokenPayload = Depends(require_auth)):
+    """Recommendations point to real QCore questions, never synthetic items."""
+    from deeptutor.services.practice.qc_learning import QcLearningStore
+
+    store = QcLearningStore()
+    by_question: dict[str, dict] = {}
+    for item in store.evidence():
+        result = str(getattr(item, "result", "") or "")
+        if result not in {"correct", "incorrect", "partial"}:
+            continue
+        qid = str(getattr(item, "question_id", "") or "")
+        if not qid:
+            continue
+        rec = by_question.setdefault(
+            qid,
+            {"question_id": qid, "correct": 0, "partial": 0, "incorrect": 0, "last_at": 0.0},
+        )
+        rec[result] += 1
+        rec["last_at"] = max(rec["last_at"], float(getattr(item, "timestamp", 0) or 0))
+    ranked = []
+    for rec in by_question.values():
+        total = rec["correct"] + rec["partial"] + rec["incorrect"]
+        if not total:
+            continue
+        rec["accuracy"] = round((rec["correct"] + 0.5 * rec["partial"]) / total, 4)
+        rec["reason"] = "repeated_error" if rec["incorrect"] else "low_accuracy"
+        if rec["incorrect"] or rec["accuracy"] < 0.6:
+            ranked.append(rec)
+    ranked.sort(key=lambda r: (r["accuracy"], -r["incorrect"], -r["last_at"]))
+    return {
+        "source": "qc_learning_evidence",
+        "count": len(ranked),
+        "recommendations": ranked[:10],
+        "note": "questions come from QCore evidence; no synthetic question content is created",
+    }
 
 
 @router.post("/qcore/review")

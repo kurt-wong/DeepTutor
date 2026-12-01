@@ -8,15 +8,18 @@ from __future__ import annotations
 
 import json
 import re
+from io import BytesIO
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
+from urllib.request import urlopen
 
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
-from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer
+from reportlab.platypus import Image, PageBreak, Paragraph, SimpleDocTemplate, Spacer
 
 pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
 
@@ -65,14 +68,67 @@ def _question_lines(q: dict[str, Any]) -> list[str]:
     return out
 
 
+def _question_items(q: dict[str, Any]) -> list[tuple[str, str]]:
+    """Return ordered items as ('text', text) or ('image', asset_id)."""
+    out: list[tuple[str, str]] = []
+    content = q.get("content") or {}
+    for material in content.get("materials") or []:
+        for block in material.get("blocks") or []:
+            if block.get("kind") == "image" and block.get("asset_id"):
+                out.append(("image", str(block["asset_id"])))
+            else:
+                text = _text(block).strip()
+                if text:
+                    out.append(("text", text))
+    for body in content.get("bodies") or []:
+        for block in body.get("stem_blocks") or []:
+            if block.get("kind") == "image" and block.get("asset_id"):
+                out.append(("image", str(block["asset_id"])))
+            else:
+                text = _text(block).strip()
+                if text:
+                    out.append(("text", text))
+        for option in body.get("options") or []:
+            label = str(option.get("label") or "").strip()
+            texts = [
+                _text(block).strip()
+                for block in option.get("blocks") or []
+                if block.get("kind") != "image"
+            ]
+            text = " ".join(t for t in texts if t)
+            if label or text:
+                out.append(("text", f"{label}. {text}".strip()))
+    return out
+
+
+def _image_flowable(asset_id: str, asset_urls: dict[str, str]) -> Any:
+    url = asset_urls.get(asset_id)
+    if not url:
+        return None
+    try:
+        with urlopen(url, timeout=10) as response:
+            data = response.read(8 * 1024 * 1024)
+        image = Image(BytesIO(data))
+        max_width = 165 * mm
+        if image.imageWidth > max_width:
+            scale = max_width / image.imageWidth
+            image.drawWidth = max_width
+            image.drawHeight = image.imageHeight * scale
+        return image
+    except Exception:
+        return None
+
+
 def build_worksheet_pdf(
     questions: list[dict[str, Any]],
     out_path: str | Path,
     *,
     title: str = "AITutors 练习卷",
     answer_space_lines: int = 8,
+    asset_urls: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Write a printable A4 worksheet and return its page/identity metadata."""
+    asset_urls = asset_urls or {}
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     base = getSampleStyleSheet()
@@ -88,8 +144,16 @@ def build_worksheet_pdf(
         meta.append({"order": index, "question_id": qid, "revision_id": rid, "page": None})
         heading = f"{index}. {q.get('question_type', '')}  {q.get('printed_number') or ''}".strip()
         story.append(Paragraph(heading, body_style))
-        for line in _question_lines(q):
-            safe = line.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br/>")
+        for kind, value in _question_items(q):
+            if kind == "image":
+                flowable = _image_flowable(value, asset_urls)
+                if flowable is not None:
+                    story.append(flowable)
+                    story.append(Spacer(1, 1.5 * mm))
+                else:
+                    story.append(Paragraph("[图片未解析]", small_style))
+                continue
+            safe = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br/>")
             story.append(Paragraph(safe, body_style))
         story.append(Spacer(1, 3 * mm))
         story.append(Paragraph("作答：", small_style))

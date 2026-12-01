@@ -31,6 +31,9 @@ export default function QCorePracticePage() {
   const [sheetBusy, setSheetBusy] = useState(false);
   const [sheetError, setSheetError] = useState("");
   const [sheetResults, setSheetResults] = useState<Array<Record<string, unknown>> | null>(null);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoError, setPhotoError] = useState("");
+  const [photoResult, setPhotoResult] = useState<Record<string, unknown> | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -127,6 +130,27 @@ export default function QCorePracticePage() {
       setSheetError(err instanceof Error ? err.message : String(err));
     } finally {
       setSheetBusy(false);
+    }
+  };
+
+  const uploadQuestionPhoto = async (file: File) => {
+    setPhotoBusy(true);
+    setPhotoError("");
+    setPhotoResult(null);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const response = await fetch("/api/question-notebook/practice/qcore/photo/question", {
+        method: "POST",
+        body: form,
+      });
+      const body = await response.json();
+      if (!response.ok) throw new Error(String(body?.detail ?? `HTTP ${response.status}`));
+      setPhotoResult(body as Record<string, unknown>);
+    } catch (err) {
+      setPhotoError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPhotoBusy(false);
     }
   };
 
@@ -262,6 +286,54 @@ export default function QCorePracticePage() {
                     {item.wrote ? " · 已写入学习证据" : " · 未写入"}
                   </div>
                 ))}
+              </div>
+            )}
+          </div>
+          <div className="mt-4 rounded-xl border border-dashed border-border p-3 text-sm">
+            <div className="font-medium">上传题目照片（识题 / 讲解）</div>
+            <p className="mt-1 text-xs text-muted-foreground">
+              只识别题目，不自动写入作答或错题；匹配不到时进入 Unknown Session。
+            </p>
+            <input
+              type="file"
+              accept="image/*"
+              disabled={photoBusy}
+              className="mt-2 text-xs"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) void uploadQuestionPhoto(file);
+              }}
+            />
+            {photoBusy && <p className="mt-2 text-xs">识别与匹配中…</p>}
+            {photoError && <p className="mt-2 text-xs text-destructive">{photoError}</p>}
+            {photoResult && (
+              <div className="mt-2 space-y-1 text-xs">
+                <p>
+                  {photoResult.matched
+                    ? "已匹配 QCore 正式题目，可查看答案与详解。"
+                    : "未唯一匹配，已保留候选与 Unknown Session，不会记错题。"}
+                </p>
+                {Array.isArray(photoResult.candidates) && photoResult.candidates.length > 0 && (
+                  <p className="text-muted-foreground">
+                    候选：{photoResult.candidates.length} 个；最高分{" "}
+                    {String(
+                      (photoResult.candidates[0] as Record<string, unknown>)?.score ?? "n/a",
+                    )}
+                  </p>
+                )}
+                {photoResult.unknown_session_id ? (
+                  <p className="text-muted-foreground">
+                    Unknown Session：{String(photoResult.unknown_session_id)}
+                  </p>
+                ) : null}
+                {photoResult.question ? (
+                  <details className="rounded border p-2">
+                    <summary className="cursor-pointer">查看匹配题目与教学事实</summary>
+                    <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words text-[11px]">
+                      {JSON.stringify(photoResult.question, null, 2)}
+                    </pre>
+                  </details>
+                ) : null}
               </div>
             )}
           </div>

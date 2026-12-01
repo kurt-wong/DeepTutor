@@ -145,6 +145,110 @@ def test_ocr_without_answer_marker_does_not_write(monkeypatch) -> None:
     assert r.json()["wrote"] is False
 
 
+def test_question_photo_returns_teaching_content_without_writing(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("QCORE_UNKNOWN_PHOTO_DIR", str(tmp_path / "unknown"))
+    monkeypatch.setattr(
+        practice,
+        "_tsc_ocr",
+        lambda content, filename: {"engine": "PaddleOCR-VL-1.6", "text": "题干内容 答案：A"},
+    )
+    monkeypatch.setattr(
+        practice,
+        "_tsc_search_text",
+        lambda text: {
+            "decision": "high_confidence",
+            "candidates": [{"question_id": DETAIL["question_id"], "revision_id": DETAIL["revision_id"], "score": 0.8}],
+        },
+    )
+    monkeypatch.setattr(
+        practice,
+        "_qcore_proxy_get",
+        lambda path, headers=None: Response(content=json.dumps(DETAIL).encode(), media_type="application/json"),
+    )
+    r = _client().post(
+        "/qcore/photo/question",
+        files={"file": ("question.jpg", b"fake-image", "image/jpeg")},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["matched"] is True
+    assert body["created_learning_record"] is False
+    assert body["question"]["answers"] != []
+    assert body["unknown_session_id"] is None
+
+
+def test_question_photo_unmatched_creates_unknown_session(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("QCORE_UNKNOWN_PHOTO_DIR", str(tmp_path / "unknown"))
+    monkeypatch.setattr(
+        practice,
+        "_tsc_ocr",
+        lambda content, filename: {"engine": "PaddleOCR-VL-1.6", "text": "无法匹配的陌生题目"},
+    )
+    monkeypatch.setattr(
+        practice,
+        "_tsc_search_text",
+        lambda text: {"decision": "no_match", "candidates": []},
+    )
+    r = _client().post(
+        "/qcore/photo/question",
+        files={"file": ("question.jpg", b"fake-image", "image/jpeg")},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["matched"] is False
+    assert body["created_learning_record"] is False
+    assert body["unknown_session_id"]
+    assert (tmp_path / "unknown" / f"{body['unknown_session_id']}.json").is_file()
+
+
+def test_mastery_summary_groups_evidence_by_node(monkeypatch) -> None:
+    from types import SimpleNamespace
+    import deeptutor.services.practice.qc_learning as qc
+
+    class FakeStore:
+        def evidence(self):
+            return [
+                SimpleNamespace(result="correct", knowledge_point_id="k1", timestamp=1.0),
+                SimpleNamespace(result="incorrect", knowledge_point_id="k1", timestamp=2.0),
+                SimpleNamespace(result="correct", knowledge_point_id="", timestamp=3.0),
+            ]
+
+        def errors(self):
+            return [SimpleNamespace(knowledge_point_id="k1")]
+
+    monkeypatch.setattr(qc, "QcLearningStore", FakeStore)
+    r = _client().get("/qcore/mastery/summary")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["total_evidence"] == 3
+    assert body["unmapped_evidence"] == 1
+    k1 = next(n for n in body["nodes"] if n["knowledge_point_id"] == "k1")
+    assert k1["mastery"] == 0.5
+    assert body["errors_by_node"]["k1"] == 1
+
+
+def test_recommendations_use_real_evidence(monkeypatch) -> None:
+    from types import SimpleNamespace
+    import deeptutor.services.practice.qc_learning as qc
+
+    class FakeStore:
+        def evidence(self):
+            return [
+                SimpleNamespace(result="incorrect", question_id="q1", timestamp=2.0),
+                SimpleNamespace(result="incorrect", question_id="q1", timestamp=3.0),
+                SimpleNamespace(result="correct", question_id="q2", timestamp=1.0),
+            ]
+
+        def errors(self):
+            return []
+
+    monkeypatch.setattr(qc, "QcLearningStore", FakeStore)
+    r = _client().get("/qcore/recommendations")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["recommendations"][0]["question_id"] == "q1"
+
+
 def test_split_question_blocks() -> None:
     blocks = practice._split_question_blocks("1. 第一题\n答案：A\n2. 第二题\n答案：B")
     assert [n for n, _ in blocks] == [1, 2]
