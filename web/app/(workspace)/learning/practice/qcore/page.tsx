@@ -34,6 +34,8 @@ export default function QCorePracticePage() {
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoError, setPhotoError] = useState("");
   const [photoResult, setPhotoResult] = useState<Record<string, unknown> | null>(null);
+  const [mastery, setMastery] = useState<Record<string, unknown> | null>(null);
+  const [recommendations, setRecommendations] = useState<Array<Record<string, unknown>>>([]);
 
   useEffect(() => {
     let active = true;
@@ -64,6 +66,28 @@ export default function QCorePracticePage() {
           setError(String((err as Error).message || err));
         }
       });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const [m, r] = await Promise.all([
+          fetch("/api/question-notebook/practice/qcore/mastery/summary", { cache: "no-store" }),
+          fetch("/api/question-notebook/practice/qcore/recommendations", { cache: "no-store" }),
+        ]);
+        if (active && m.ok) setMastery((await m.json()) as Record<string, unknown>);
+        if (active && r.ok) {
+          const body = (await r.json()) as { recommendations?: Array<Record<string, unknown>> };
+          setRecommendations(body.recommendations ?? []);
+        }
+      } catch {
+        // Learning summary is optional; the practice page still works without it.
+      }
+    })();
     return () => {
       active = false;
     };
@@ -337,6 +361,27 @@ export default function QCorePracticePage() {
               </div>
             )}
           </div>
+          {(mastery || recommendations.length > 0) && (
+            <div className="mt-4 rounded-xl border border-border p-3 text-sm">
+              <div className="font-medium">学习掌握度与推荐</div>
+              <p className="mt-1 text-xs text-muted-foreground">
+                仅消费真实作答证据；候选知识映射不作为严格路径门禁。
+              </p>
+              {mastery ? (
+                <p className="mt-2 text-xs">
+                  证据数 {String(mastery.total_evidence ?? 0)} · 未映射{" "}
+                  {String(mastery.unmapped_evidence ?? 0)}
+                </p>
+              ) : null}
+              {recommendations.length > 0 ? (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  推荐复习题：{recommendations.map((r) => String(r.question_id).slice(0, 8)).join("、")}
+                </p>
+              ) : (
+                <p className="mt-1 text-xs text-muted-foreground">暂无足够证据生成推荐。</p>
+              )}
+            </div>
+          )}
         </div>
       )}
     </section>
