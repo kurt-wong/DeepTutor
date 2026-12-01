@@ -2,8 +2,8 @@
 // 契约（QCORE-STUDENT-PHASE-C1 §1.1）：
 //   · 题目列表/详情**唯一来源**= QC Student API（经 :8002 同源代理 → :8811）；
 //   · 题目身份**唯一来源**= API 响应的 question_id/revision_id；
-//   · `qid-map-g4.json` 仅辅助展示索引（卷/学科/印刷号），非身份/正文事实源，
-//     可由 gen_qcore_g4_maps.py 从 qcore_g4_final_01 确定性重建；
+//   · `qid-map-current.json` 仅辅助展示索引（卷/学科/印刷号），非身份/正文事实源，
+//     由当前 QCore 快照确定性重建；
 //   · `asset-map-g4.json` 同源再生（C1 白名单派生）；未入映射资产不构造 URL；
 //   · 404/未发布（QcNotFoundError）与网络失败（QcUnavailableError）严格区分，
 //     不得转空对象成功、不得生成占位题；

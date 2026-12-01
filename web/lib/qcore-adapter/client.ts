@@ -30,7 +30,7 @@ const assetMap: Record<string, { url_path: string; content_hash: string }> = (
 ).entries;
 
 // qid → {subject, source_document_id, printed_number, revision_id, published}
-// 权威= qcore_g4_final_01.qcore_question_instances（DB 生成，非旧 volume-map 猜测）。
+// 权威= qid-map-current.json（由当前验收 QCore 快照生成，非旧 volume-map 猜测）。
 export interface QidMapEntry {
   source_document_id: string;
   subject: string;
