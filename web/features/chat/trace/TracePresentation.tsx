@@ -1230,7 +1230,7 @@ export function CallTracePanel({
           // reads, folds and looks the same regardless of which pipeline
           // produced it.
           return (
-            <div key={item.stepId} className={displayIdx > 0 ? "mt-2" : ""}>
+            <div key={`${item.stepId}-${displayIdx}`} className={displayIdx > 0 ? "mt-2" : ""}>
               <ActivityDivider
                 label={t("Step {{n}}", { n: item.stepId })}
                 active={isActiveStep}
@@ -1238,7 +1238,7 @@ export function CallTracePanel({
               <ActivityStack alignUnderOrb={false}>
                 {item.traces.map((trace, idx) => (
                   <TraceRowItem
-                    key={trace.callId}
+                    key={`${trace.callId}-${idx}`}
                     trace={trace}
                     active={
                       Boolean(isStreaming) &&
@@ -1260,7 +1260,7 @@ export function CallTracePanel({
           isTracePending(item.trace.events);
         return (
           <TraceRowItem
-            key={item.trace.callId}
+            key={`${item.trace.callId}-${displayIdx}`}
             trace={item.trace}
             active={active}
             nested={nested}
