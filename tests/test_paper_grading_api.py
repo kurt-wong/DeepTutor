@@ -149,6 +149,14 @@ def test_split_question_blocks() -> None:
     blocks = practice._split_question_blocks("1. 第一题\n答案：A\n2. 第二题\n答案：B")
     assert [n for n, _ in blocks] == [1, 2]
     assert "答案：A" in blocks[0][1]
+    with_prefix = practice._split_question_blocks("续页内容\n2. 第二题\n答案：B")
+    assert with_prefix[0][0] == 0
+    assert "续页内容" in with_prefix[0][1]
+
+
+def test_process_steps_keeps_handwritten_steps() -> None:
+    steps = practice._process_steps("设 x=1\n因为 a=2\n所以 x+a=3")
+    assert steps == ["设 x=1", "因为 a=2", "所以 x+a=3"]
 
 
 def test_whole_sheet_grades_multiple_questions(monkeypatch) -> None:

@@ -274,11 +274,21 @@ async function qcFetch(url: string): Promise<Response> {
 }
 
 export async function fetchQuestionList(apiBase?: string): Promise<QCoreListEntry[]> {
-  const res = await qcFetch(`${apiBase || QCORE_API_BASE}/student/questions`);
-  if (res.status === 404) throw new QcNotFoundError("(list)");
-  if (!res.ok) throw new QcApiError(`qcore student api list failed: ${res.status}`, res.status);
-  const data = (await res.json()) as { questions: Record<string, unknown>[] };
-  return (data.questions ?? []).map((q) => ({
+  const base = apiBase || QCORE_API_BASE;
+  const all: Record<string, unknown>[] = [];
+  const limit = 100;
+  let offset = 0;
+  for (let page = 0; page < 20; page += 1) {
+    const res = await qcFetch(`${base}/student/questions?limit=${limit}&offset=${offset}`);
+    if (res.status === 404) throw new QcNotFoundError("(list)");
+    if (!res.ok) throw new QcApiError(`qcore student api list failed: ${res.status}`, res.status);
+    const data = (await res.json()) as { questions?: Record<string, unknown>[] };
+    const batch = data.questions ?? [];
+    all.push(...batch);
+    if (batch.length === 0) break;
+    offset += limit;
+  }
+  return all.map((q) => ({
     questionId: String(q.question_id ?? ""),
     revisionId: String(q.revision_id ?? ""),
     printedNumber: (q.printed_number as string | null | undefined) ?? null,

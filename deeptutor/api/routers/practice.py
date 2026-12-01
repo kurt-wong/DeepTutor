@@ -266,8 +266,13 @@ def _has_submission(question_id: str, revision_id: str) -> bool:
 
 
 @router.get("/qcore/proxy/student/questions")
-async def proxy_qcore_questions():
-    return _qcore_proxy_get("/student/questions")
+async def proxy_qcore_questions(
+    limit: int = Query(default=100, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+):
+    return _qcore_proxy_get(
+        f"/student/questions?limit={limit}&offset={offset}"
+    )
 
 
 @router.get("/qcore/proxy/student/questions/{question_id}")
@@ -433,7 +438,14 @@ async def submit_qcore_paper_ocr(
         raise HTTPException(409, "revision_id is not the current published revision")
     grade = grade_answers(detail, {"ocr": answer})
     if grade["status"] == "needs_review":
-        return {**grade, "ocr_text": text[:4000], "wrote": False}
+        return {
+            **grade,
+            "ocr_text": text[:4000],
+            "process_text": text[:4000],
+            "process_steps": _process_steps(text),
+            "explanation_blocks": detail.get("explanation_blocks") or [],
+            "wrote": False,
+        }
     request_id = f"paper-ocr-{uuid.uuid4().hex}"
     knowledge = (detail.get("knowledge_mappings") or [{}])[0].get("node_id", "")
     outcome = QcLearningStore().record_graded_submission(
@@ -475,6 +487,26 @@ def _tsc_ocr(content: bytes, filename: str) -> dict:
         raise HTTPException(502, f"TSC OCR failed: HTTP {response.status_code}")
     data = response.json()
     return data.get("ocr") or {}
+
+
+def _process_steps(text: str) -> list[str]:
+    """Deterministic excerpt of a handwritten solution line sequence.
+
+    This is not an LLM judgement; it keeps the student's own visible steps for
+    review when the typed objective answer cannot be graded automatically.
+    """
+    import re
+
+    steps: list[str] = []
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line or len(line) > 300:
+            continue
+        if re.search(r"[=≈≠<>]|因为|所以|由|得|故|则|设|解|答", line):
+            steps.append(line)
+        if len(steps) >= 20:
+            break
+    return steps
 
 
 def _extract_explicit_answer(text: str) -> str:
@@ -522,6 +554,15 @@ async def submit_qcore_paper_ocr_sheet(
     blocks = _split_question_blocks(text)
     results = []
     for number, block in blocks[:30]:
+        if number == 0:
+            results.append({
+                "number": "continuation",
+                "status": "needs_review",
+                "reason": "page prefix without question number; may continue a previous page",
+                "continuation_text": block[:3000],
+                "wrote": False,
+            })
+            continue
         answer = _extract_explicit_answer(block)
         if not answer:
             results.append({"number": number, "status": "needs_review", "reason": "no explicit answer marker"})
@@ -552,7 +593,15 @@ async def submit_qcore_paper_ocr_sheet(
         detail = json.loads(response.body.decode("utf-8"))
         grade = grade_answers(detail, {"ocr": answer})
         if grade["status"] == "needs_review":
-            results.append({"number": number, "question_id": qid, **grade, "wrote": False})
+            results.append({
+                "number": number,
+                "question_id": qid,
+                **grade,
+                "process_text": block[:2000],
+                "process_steps": _process_steps(block),
+                "explanation_blocks": detail.get("explanation_blocks") or [],
+                "wrote": False,
+            })
             continue
         request_id = f"paper-sheet-{uuid.uuid4().hex}-{number}"
         knowledge = (detail.get("knowledge_mappings") or [{}])[0].get("node_id", "")
@@ -634,6 +683,9 @@ def _split_question_blocks(text: str) -> list[tuple[int, str]]:
     if not matches:
         return [(1, text or "")] if (text or "").strip() else []
     blocks = []
+    prefix = (text or "")[: matches[0].start()].strip()
+    if prefix:
+        blocks.append((0, prefix))
     for i, match in enumerate(matches):
         start = match.start()
         end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
