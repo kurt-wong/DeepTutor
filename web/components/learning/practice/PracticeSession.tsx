@@ -20,7 +20,10 @@ import {
   listQcorePracticeRefs,
   loadQcorePracticeQuestion,
   reviewQcorePractice,
+  submitQcorePhotoAnswer,
+  submitQcoreTextAnswer,
   type QcPracticeQuestion,
+  type QcSubmissionResult,
 } from '@/lib/qcore-adapter/practice-provider'
 import { QCorePracticeView } from '@/components/qcore/QCorePracticeView'
 
@@ -159,6 +162,11 @@ function PracticeTurn({
   const [error, setError] = useState('')
   const [conflict, setConflict] = useState(false)
   const [reload, setReload] = useState(0)
+  const [qcResult, setQcResult] = useState<QcSubmissionResult | null>(null)
+  const [photoBusy, setPhotoBusy] = useState(false)
+  // One id per typed answer: a retry after a lost response is a replay, not a
+  // second attempt. It is cleared when the learner reloads the question.
+  const qcRequestId = useRef<string | null>(null)
   const pending = useRef(false)
   const submission = useRef<{
     request_id: string
@@ -218,6 +226,62 @@ function PracticeTurn({
       onBusy(false)
     }
   }
+  async function submitText() {
+    if (pending.current || sourceRef.kind !== 'qcore' || !qc || !answer.trim()) return
+    pending.current = true
+    setBusy(true)
+    onBusy(true)
+    setError('')
+    setQcResult(null)
+    qcRequestId.current ??= randomUuid()
+    try {
+      const result = await submitQcoreTextAnswer(
+        { questionId: sourceRef.questionId, revisionId: sourceRef.revisionId },
+        { request_id: qcRequestId.current, answer },
+      )
+      setQcResult(result)
+      setRevealed(true)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+      if ((err as { status?: number }).status === 409) setConflict(true)
+    } finally {
+      pending.current = false
+      setBusy(false)
+      onBusy(false)
+    }
+  }
+
+  async function submitPhoto(file: File) {
+    if (pending.current || sourceRef.kind !== 'qcore' || !qc) return
+    pending.current = true
+    setPhotoBusy(true)
+    onBusy(true)
+    setError('')
+    setQcResult(null)
+    try {
+      const result = await submitQcorePhotoAnswer(
+        { questionId: sourceRef.questionId, revisionId: sourceRef.revisionId },
+        file,
+      )
+      setQcResult(result)
+      // A photo that could not be graded (no explicit answer / low OCR
+      // confidence) keeps the answer form open: it must not fake a verdict.
+      if (result.graded || result.wrote) setRevealed(true)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+      if ((err as { status?: number }).status === 409) setConflict(true)
+    } finally {
+      pending.current = false
+      setPhotoBusy(false)
+      onBusy(false)
+    }
+  }
+
+  function nextQcQuestion() {
+    const due = qcResult?.attempt?.due_at
+    onSaved(typeof due === 'number' ? due : null, 'good')
+  }
+
   async function rate(rating: PracticeRating, selfReport = false) {
     if (pending.current || (isQc ? !qc : !question) || conflict) return
     pending.current = true
@@ -268,6 +332,9 @@ function PracticeTurn({
   }
   function reset() {
     setQuestion(null)
+    setQcResult(null)
+    setPhotoBusy(false)
+    qcRequestId.current = null
     setAnswer('')
     setRevealed(false)
     setCorrect(null)
@@ -304,69 +371,142 @@ function PracticeTurn({
               onAnswer={setAnswer}
             />
             {!revealed ? (
-              <div className="mt-5 flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void reveal()}
-                  className="rounded-xl bg-primary px-4 py-2.5 text-sm text-primary-foreground disabled:opacity-50"
-                >
-                  {busy ? t('Checking…') : t('Check and reveal answer')}
-                </button>
-                <button
-                  type="button"
-                  disabled={busy || conflict}
-                  onClick={() => void rate('good', true)}
-                  className="rounded-xl border border-border px-4 py-2.5 text-sm hover:bg-muted"
-                >
-                  {t('I have mastered this')}
-                </button>
-                <button
-                  type="button"
-                  onClick={onSkip}
-                  disabled={busy}
-                  className="text-sm text-muted-foreground hover:underline"
-                >
-                  {t('Skip for now')}
-                </button>
+              <div className="mt-5 space-y-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    disabled={busy || photoBusy || !answer.trim()}
+                    onClick={() => void submitText()}
+                    className="rounded-xl bg-primary px-4 py-2.5 text-sm text-primary-foreground disabled:opacity-50"
+                  >
+                    {busy ? t('Evaluating…') : t('Submit answer')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || photoBusy}
+                    onClick={() => void reveal()}
+                    className="rounded-xl border border-border px-4 py-2.5 text-sm hover:bg-muted"
+                  >
+                    {t('Reveal answer without grading')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onSkip}
+                    disabled={busy || photoBusy}
+                    className="text-sm text-muted-foreground hover:underline"
+                  >
+                    {t('Skip for now')}
+                  </button>
+                </div>
+                <label className="block text-xs text-muted-foreground">
+                  {t('Or upload a photo of your paper answer (OCR + grading)')}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    disabled={busy || photoBusy}
+                    className="mt-2 block text-xs"
+                    onChange={event => {
+                      const file = event.target.files?.[0]
+                      if (file) void submitPhoto(file)
+                      event.currentTarget.value = ''
+                    }}
+                  />
+                </label>
+                {photoBusy && (
+                  <p
+                    role="status"
+                    className="flex items-center gap-2 text-xs text-muted-foreground"
+                  >
+                    <Loader2 size={14} className="animate-spin" />
+                    {t('Recognising the answer photo (PaddleOCR may take a minute)…')}
+                  </p>
+                )}
+                {qcResult && !qcResult.wrote && (
+                  <div role="alert" className="rounded-xl bg-muted/50 p-3 text-xs">
+                    <p className="font-medium">
+                      {t('This photo could not be graded automatically.')}
+                    </p>
+                    <p className="mt-1 text-muted-foreground">{String(qcResult.reason ?? '')}</p>
+                    {qcResult.ocr_text ? (
+                      <p className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">
+                        OCR: {qcResult.ocr_text.slice(0, 500)}
+                      </p>
+                    ) : null}
+                  </div>
+                )}
               </div>
             ) : (
-              <div className="mt-6 space-y-5">
-                <div>
-                  <h3 className="text-sm font-medium">{t('How well did you remember?')}</h3>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {t(
-                      'Mastered questions leave this round and return when your next review is due.',
+              <div className="mt-6 space-y-4">
+                {qcResult && (
+                  <div className="rounded-xl bg-muted/50 p-4 text-sm">
+                    <p className="font-semibold">
+                      {qcResult.status === 'correct'
+                        ? t('Correct')
+                        : qcResult.status === 'incorrect'
+                          ? t('Incorrect')
+                          : qcResult.status === 'partial'
+                            ? t('Partially correct')
+                            : qcResult.graded
+                              ? t('Graded')
+                              : t('Needs review — recorded but not auto-graded')}
+                    </p>
+                    {qcResult.reason && (
+                      <p className="mt-1 text-xs text-muted-foreground">{qcResult.reason}</p>
                     )}
-                  </p>
-                  <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                    {RATINGS.map(rating => (
-                      <button
-                        key={rating.value}
-                        aria-label={`${t(rating.label)} ${t(rating.description)}`}
-                        type="button"
-                        disabled={
-                          busy ||
-                          conflict ||
-                          (!!submission.current && submission.current.rating !== rating.value)
-                        }
-                        onClick={() => void rate(rating.value, true)}
-                        className="rounded-xl border border-border p-3 text-left transition hover:border-primary hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-35"
+                    {qcResult.ocr_text && (
+                      <p className="mt-1 whitespace-pre-wrap break-words text-xs text-muted-foreground">
+                        OCR: {qcResult.ocr_text.slice(0, 500)}
+                      </p>
+                    )}
+                    {qcResult.knowledge_mappings && qcResult.knowledge_mappings.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
+                        <span className="text-muted-foreground">{t('Knowledge')}</span>
+                        {qcResult.knowledge_mappings.map(mapping => (
+                          <span
+                            key={`${mapping.node_id}-${mapping.role}`}
+                            className="rounded border px-2 py-0.5"
+                          >
+                            {mapping.canonical_name ?? mapping.node_id} · {mapping.role}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {qcResult.image_url && (
+                      <a
+                        href={qcResult.image_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mt-2 inline-block text-xs underline"
                       >
-                        <span className="block text-sm font-semibold">{t(rating.label)}</span>
-                        <span className="mt-1 block text-xs text-muted-foreground">
-                          {t(rating.description)}
-                        </span>
-                      </button>
-                    ))}
+                        {t('View submitted photo')}
+                      </a>
+                    )}
                   </div>
-                </div>
+                )}
                 {busy && (
                   <p role="status" className="flex items-center gap-2 text-sm">
                     <Loader2 size={15} className="animate-spin" />
                     {t('Saving review…')}
                   </p>
                 )}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={nextQcQuestion}
+                    disabled={busy || photoBusy}
+                    className="rounded-xl bg-primary px-5 py-2.5 text-sm font-medium text-primary-foreground disabled:opacity-40"
+                  >
+                    {t('Next question')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onSkip}
+                    disabled={busy || photoBusy}
+                    className="text-sm text-muted-foreground hover:underline"
+                  >
+                    {t('Skip for now')}
+                  </button>
+                </div>
               </div>
             )}
           </>

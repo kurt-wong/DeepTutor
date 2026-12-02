@@ -1,5 +1,5 @@
 {
-  "fingerprint": "0ff4489ed0cb161a9618beaa1f61c9bf697083b65d716ad4c2e61ee2eb3f6d28",
+  "fingerprint": "bcf448c977b762cd558c621a23513e2d6f56b6c64bc52e06ff6dfaeb0ef797eb",
   "routers": {
     "deeptutor.api.routers.auth:router": [
       {
@@ -3523,6 +3523,30 @@
         "kind": "http",
         "methods": [
           "POST"
+        ]
+      },
+      {
+        "path": "/qcore/text/submit",
+        "name": "submit_qcore_text_answer",
+        "kind": "http",
+        "methods": [
+          "POST"
+        ]
+      },
+      {
+        "path": "/qcore/learning/records",
+        "name": "qcore_learning_records",
+        "kind": "http",
+        "methods": [
+          "GET"
+        ]
+      },
+      {
+        "path": "/qcore/learning/answer-photos/{filename}",
+        "name": "qcore_answer_photo",
+        "kind": "http",
+        "methods": [
+          "GET"
         ]
       },
       {

@@ -35,7 +35,7 @@ def _answer_values(answer: dict[str, Any]) -> list[str]:
 
 
 def _choices(values: list[str]) -> list[str]:
-    labels = []
+    labels: list[str] = []
     for value in values:
         for part in re.split(r"[,;、\s]+", value):
             part = part.strip().upper()
@@ -46,7 +46,50 @@ def _choices(values: list[str]) -> list[str]:
                 labels.extend(list(part))
             else:
                 labels.append(part)
-    return labels
+    # The same label can arrive twice (answer_value + its statement mirror).
+    # Reporting "expected=['B','B']" is noise, not a second requirement.
+    return list(dict.fromkeys(labels))
+
+
+#: Question types with a deterministic, answer-key based verdict. Anything
+#: outside this set is a real submission but cannot be auto-graded honestly.
+OBJECTIVE_TYPES = frozenset(
+    {"single_choice", "multi_choice", "choice", "multiple_select", "fill_blank", "grammar_fill"}
+)
+SUBJECTIVE_TYPES = frozenset({"short_answer", "essay"})
+
+
+def assessment_capability(detail: dict[str, Any]) -> str:
+    """Classify how far deterministic grading can go for one QCore question.
+
+    ``objective``   — a choice/fill answer key decides correct vs incorrect.
+    ``subjective``  — a real answer exists but needs a human/model judgement;
+                      the submission is recorded as ungraded, never guessed.
+    ``unsupported`` — composite/source-conflicting keys or a question type this
+                      pilot cannot score; the submission is recorded ungraded.
+    """
+    answers = detail.get("answers") or []
+    if any(
+        isinstance(answer, dict)
+        and str(answer.get("answer_conflict") or "") == "source_conflict"
+        for answer in answers
+    ):
+        return "unsupported"
+    if any(
+        isinstance(answer, dict)
+        and (
+            str(answer.get("answer_type") or "") == "composite"
+            or any(isinstance(v, dict) for v in (answer.get("answer_value") or []))
+        )
+        for answer in answers
+    ):
+        return "unsupported"
+    qtype = str(detail.get("question_type") or "")
+    if qtype in OBJECTIVE_TYPES:
+        return "objective"
+    if qtype in SUBJECTIVE_TYPES:
+        return "subjective"
+    return "unsupported"
 
 
 def grade_answers(detail: dict[str, Any], user_answers: dict[str, str]) -> dict[str, Any]:
@@ -84,6 +127,7 @@ def grade_answers(detail: dict[str, Any], user_answers: dict[str, str]) -> dict[
     values: list[str] = []
     for answer in answers:
         values.extend(_answer_values(answer) if isinstance(answer, dict) else [str(answer)])
+    values = list(dict.fromkeys(values))
     if not values:
         return {"status": "needs_review", "reason": "no QCore answer key", "confidence": 0.0}
 

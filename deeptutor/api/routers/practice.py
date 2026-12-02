@@ -17,6 +17,7 @@ import zipfile
 
 from defusedxml.ElementTree import ParseError
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 import requests
 
@@ -266,6 +267,72 @@ def _has_submission(question_id: str, revision_id: str) -> bool:
     )
 
 
+def _fetch_qcore_detail(
+    question_id: str, revision_id: str | None = None
+) -> dict:
+    """Read the current published QCore detail and enforce revision identity.
+
+    The browser never supplies answers; the backend re-reads them from the
+    Student API (the only formal question source) on every evaluation.
+    """
+    response = _qcore_proxy_get(
+        f"/student/questions/{_urlparse.quote(question_id)}",
+        {"X-QCore-Teaching-Content": "true"},
+    )
+    if response.status_code == 404:
+        raise HTTPException(404, "QCore question not readable (unpublished or missing)")
+    if response.status_code != 200:
+        raise HTTPException(
+            502, f"QCore student api returned HTTP {response.status_code}"
+        )
+    try:
+        detail = json.loads(response.body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise HTTPException(502, "QCore student api returned invalid JSON") from exc
+    current = str(detail.get("revision_id") or "")
+    if revision_id and current and current != revision_id:
+        raise HTTPException(
+            409,
+            f"revision mismatch: submitted {revision_id[:8]}… but current is {current[:8]}…",
+        )
+    return detail
+
+
+def _primary_knowledge(detail: dict) -> tuple[str, list[dict]]:
+    """Return (primary node id, all mappings) with a deterministic role pick.
+
+    A question can map to several knowledge nodes; the primary role is the
+    assessed objective and must not be replaced by an auxiliary mapping that
+    happens to appear first in the artifact.
+    """
+    mappings = [m for m in (detail.get("knowledge_mappings") or []) if isinstance(m, dict)]
+    primary = next((m for m in mappings if m.get("role") == "primary"), None)
+    if primary is None and mappings:
+        primary = mappings[0]
+    return str((primary or {}).get("node_id") or ""), mappings
+
+
+def _answer_photo_dir() -> Path:
+    path = _home_data_dir("answer_photos")
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _save_answer_photo(content: bytes, request_id: str, filename: str) -> str:
+    """Persist the submitted answer image; return its home-relative path.
+
+    The photo is source evidence for the recognised answer, so it is kept apart
+    from OCR text and from the student-confirmed answer.
+    """
+    suffix = Path(filename or "").suffix.lower()
+    if suffix not in {".jpg", ".jpeg", ".png", ".webp"}:
+        suffix = ".jpg"
+    name = f"{request_id}{suffix}"
+    target = _answer_photo_dir() / name
+    target.write_bytes(content)
+    return f"answer_photos/{name}"
+
+
 @router.get("/qcore/proxy/student/questions")
 async def proxy_qcore_questions(
     limit: int = Query(default=100, ge=1, le=100),
@@ -404,15 +471,7 @@ async def submit_qcore_paper(
     from deeptutor.services.practice.qc_learning import QcLearningStore
 
     qid = body.question_id
-    response = _qcore_proxy_get(
-        f"/student/questions/{_urlparse.quote(qid)}",
-        {"X-QCore-Teaching-Content": "true"},
-    )
-    if response.status_code != 200:
-        raise HTTPException(404, "QCore question not readable")
-    detail = json.loads(response.body.decode("utf-8"))
-    if body.revision_id and str(detail.get("revision_id")) != body.revision_id:
-        raise HTTPException(409, "revision_id is not the current published revision")
+    detail = _fetch_qcore_detail(qid, body.revision_id)
     if body.confidence < 0.5:
         return {
             "status": "needs_review",
@@ -424,7 +483,7 @@ async def submit_qcore_paper(
     if grade["status"] == "needs_review":
         return {**grade, "wrote": False}
     request_id = body.request_id or f"paper-{uuid.uuid4().hex}"
-    knowledge = (detail.get("knowledge_mappings") or [{}])[0].get("node_id", "")
+    knowledge, mappings = _primary_knowledge(detail)
     result = grade["status"]
     outcome = QcLearningStore().record_graded_submission(
         qid,
@@ -435,14 +494,172 @@ async def submit_qcore_paper(
         quality={"correct": 1.0, "partial": 0.4, "incorrect": 0.0}[result],
         knowledge_point_id=knowledge,
         feedback=grade.get("reason", ""),
+        source=body.source,
+        visual_context={"source": body.source},
     )
     return {
         **grade,
         "wrote": True,
         "attempt": outcome,
         "knowledge_point_id": knowledge,
+        "knowledge_mappings": mappings,
         "source": body.source,
     }
+
+
+class TextSubmitRequest(BaseModel):
+    question_id: str = Field(min_length=1, max_length=64)
+    revision_id: str = Field(min_length=1, max_length=64)
+    answer: str = Field(min_length=1, max_length=20000)
+    request_id: str | None = Field(default=None, max_length=128)
+
+
+def _new_request_id(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex}"
+
+
+def _normalize_typed_answer(answer: str) -> str:
+    """Turn the practice UI's ``localId:AB`` picks into a gradable answer.
+
+    ``QCorePracticeView`` keys choice selections by body local id so multi-body
+    questions keep their per-body identity. Grading compares labels, not local
+    ids; a free-text answer is returned untouched.
+    """
+    tokens = (answer or "").split()
+    if tokens and all(re.fullmatch(r"[A-Za-z0-9_-]+:[A-H]+", token) for token in tokens):
+        return "".join(token.split(":", 1)[1] for token in tokens)
+    return answer
+
+
+@router.post("/qcore/text/submit")
+async def submit_qcore_text_answer(
+    body: TextSubmitRequest,
+    payload: TokenPayload = Depends(require_auth),
+):
+    """Evaluate a typed answer against the official QCore fact and record it.
+
+    Objective questions get a deterministic verdict. Subjective or otherwise
+    non-deterministic questions are recorded as a real but ``ungraded``
+    submission (``is_correct=None``, no ErrorRecord), never as a guessed score.
+    """
+    from deeptutor.services.practice.paper_grading import (
+        assessment_capability,
+        grade_answers,
+    )
+    from deeptutor.services.practice.qc_learning import QcLearningStore
+
+    request_id = (body.request_id or "").strip() or _new_request_id("text")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", request_id):
+        raise HTTPException(422, "request_id must be 1-128 chars of [A-Za-z0-9_-]")
+
+    detail = _fetch_qcore_detail(body.question_id, body.revision_id)
+    raw_answer = body.answer.strip()
+    if not raw_answer:
+        raise HTTPException(422, "answer must not be blank")
+    answer = _normalize_typed_answer(raw_answer)
+    knowledge, mappings = _primary_knowledge(detail)
+    capability = assessment_capability(detail)
+    grade = grade_answers(detail, {"text": answer})
+
+    store = QcLearningStore()
+    if grade["status"] == "needs_review" or capability != "objective":
+        reason = str(
+            grade.get("reason")
+            or ("subjective answer requires manual/teaching review" if capability == "subjective" else "no deterministic answer key")
+        )
+        outcome = store.record_ungraded_submission(
+            body.question_id,
+            str(detail["revision_id"]),
+            request_id,
+            answer,
+            source="text",
+            reason=reason,
+            knowledge_point_id=knowledge,
+            feedback=reason,
+            visual_context={"source": "text", "assessment_status": "needs_review"},
+        )
+        return {
+            "question_id": body.question_id,
+            "revision_id": str(detail["revision_id"]),
+            "source": "text",
+            "status": "needs_review",
+            "graded": False,
+            "correct": None,
+            "assessment_status": "needs_review",
+            "reason": reason,
+            "capability": capability,
+            "answers": detail.get("answers") or [],
+            "explanation_blocks": detail.get("explanation_blocks") or [],
+            "knowledge_point_id": knowledge,
+            "knowledge_mappings": mappings,
+            "attempt": outcome,
+            "wrote": True,
+        }
+
+    result = grade["status"]
+    outcome = store.record_graded_submission(
+        body.question_id,
+        str(detail["revision_id"]),
+        request_id,
+        result,
+        answer,
+        quality={"correct": 1.0, "partial": 0.4, "incorrect": 0.0}.get(result, 0.0),
+        knowledge_point_id=knowledge,
+        feedback=grade.get("reason", ""),
+        source="text",
+        visual_context={"source": "text", "assessment_status": "graded"},
+    )
+    return {
+        "question_id": body.question_id,
+        "revision_id": str(detail["revision_id"]),
+        "source": "text",
+        "status": result,
+        "graded": True,
+        "correct": result == "correct",
+        "assessment_status": "graded",
+        "reason": grade.get("reason", ""),
+        "expected": grade.get("expected"),
+        "got": grade.get("got"),
+        "answers": detail.get("answers") or [],
+        "explanation_blocks": detail.get("explanation_blocks") or [],
+        "knowledge_point_id": knowledge,
+        "knowledge_mappings": mappings,
+        "attempt": outcome,
+        "wrote": True,
+    }
+
+
+@router.get("/qcore/learning/records")
+async def qcore_learning_records(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    payload: TokenPayload = Depends(require_auth),
+):
+    """The learner's own QCore submissions, newest first.
+
+    Each row keeps question identity + revision + source channel + the attempt's
+    verdict; the official answer/explanation are fetched from QCore on demand
+    and are never copied into this response.
+    """
+    from deeptutor.services.practice.qc_learning import QcLearningStore
+
+    return await asyncio.to_thread(QcLearningStore().records, limit, offset)
+
+
+@router.get("/qcore/learning/answer-photos/{filename}")
+async def qcore_answer_photo(
+    filename: str,
+    payload: TokenPayload = Depends(require_auth),
+):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,160}\.(jpg|jpeg|png|webp)", filename):
+        raise HTTPException(400, "invalid photo name")
+    target = _answer_photo_dir() / filename
+    if not target.is_file():
+        raise HTTPException(404, "photo not found")
+    return FileResponse(
+        target,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.post("/qcore/paper/ocr-submit")
@@ -483,15 +700,7 @@ async def submit_qcore_paper_ocr(
             "ocr_text": text[:4000],
             "wrote": False,
         }
-    response = _qcore_proxy_get(
-        f"/student/questions/{_urlparse.quote(question_id)}",
-        {"X-QCore-Teaching-Content": "true"},
-    )
-    if response.status_code != 200:
-        raise HTTPException(404, "QCore question not readable")
-    detail = json.loads(response.body.decode("utf-8"))
-    if revision_id and str(detail.get("revision_id")) != revision_id:
-        raise HTTPException(409, "revision_id is not the current published revision")
+    detail = _fetch_qcore_detail(question_id, revision_id)
     grade = grade_answers(detail, {"ocr": answer})
     if grade["status"] == "needs_review":
         return {
@@ -502,8 +711,10 @@ async def submit_qcore_paper_ocr(
             "explanation_blocks": detail.get("explanation_blocks") or [],
             "wrote": False,
         }
-    request_id = f"paper-ocr-{question_id}-{hashlib.sha256(content).hexdigest()[:24]}"
-    knowledge = (detail.get("knowledge_mappings") or [{}])[0].get("node_id", "")
+    image_sha256 = hashlib.sha256(content).hexdigest()
+    request_id = f"photo-{question_id}-{image_sha256[:24]}"
+    knowledge, mappings = _primary_knowledge(detail)
+    image_path = _save_answer_photo(content, request_id, file.filename or "answer.jpg")
     outcome = QcLearningStore().record_graded_submission(
         question_id,
         str(detail["revision_id"]),
@@ -513,6 +724,14 @@ async def submit_qcore_paper_ocr(
         quality={"correct": 1.0, "partial": 0.4, "incorrect": 0.0}[grade["status"]],
         knowledge_point_id=knowledge,
         feedback=f"{grade.get('reason', '')}; ocr_engine={(ocr or {}).get('engine')}",
+        source="photo",
+        visual_context={
+            "source": "photo",
+            "image_path": image_path,
+            "image_sha256": image_sha256,
+            "ocr_engine": (ocr or {}).get("engine") or "",
+            "ocr_text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        },
     )
     return {
         **grade,
@@ -522,6 +741,10 @@ async def submit_qcore_paper_ocr(
         "ocr_engine": (ocr or {}).get("engine"),
         "ocr_text": text[:4000],
         "knowledge_point_id": knowledge,
+        "knowledge_mappings": mappings,
+        "source": "photo",
+        "image_url": f"/api/question-notebook/practice/qcore/learning/answer-photos/{Path(image_path).name}",
+        "image_sha256": image_sha256,
     }
 
 
@@ -661,34 +884,39 @@ async def submit_qcore_paper_ocr_sheet(
         if not candidates:
             results.append({"number": number, "status": "needs_review", "reason": "no QCore candidate"})
             continue
-        top = candidates[0]
-        score = float(top.get("score") or 0.0)
-        if match.get("decision") != "high_confidence" or score < 0.55:
+        # Identity discipline (P0): a page block may not silently adopt top-1
+        # when candidates compete; the learner must confirm the question first.
+        decision = _region_match_decision(match)
+        top = decision.get("confirmed")
+        if decision.get("status") != "auto_confirmed" or top is None:
             results.append({
                 "number": number,
                 "status": "needs_review",
-                "reason": f"match decision={match.get('decision')} score={score:.3f}",
-                "candidates": [c.get("question_id") for c in candidates[:3]],
+                "requires_confirmation": bool(decision.get("requires_confirmation")),
+                "reason": (
+                    "multiple competitive QCore candidates; confirm the question first"
+                    if decision.get("requires_confirmation")
+                    else f"match decision={match.get('decision')} top={float((candidates[0] or {}).get('score') or 0.0):.3f}"
+                ),
+                "candidates": [
+                    {
+                        "question_id": c.get("question_id"),
+                        "revision_id": c.get("revision_id"),
+                        "score": c.get("score"),
+                        "printed_number": c.get("printed_number"),
+                        "title": c.get("title"),
+                    }
+                    for c in candidates[:5]
+                ],
+                "wrote": False,
             })
             continue
         qid = str(top["question_id"])
         candidate_revision = str(top.get("revision_id") or "")
-        response = _qcore_proxy_get(
-            f"/student/questions/{_urlparse.quote(qid)}",
-            {"X-QCore-Teaching-Content": "true"},
-        )
-        if response.status_code != 200:
+        try:
+            detail = _fetch_qcore_detail(qid, candidate_revision or None)
+        except HTTPException:
             results.append({"number": number, "status": "needs_review", "reason": "QCore detail unavailable"})
-            continue
-        detail = json.loads(response.body.decode("utf-8"))
-        if candidate_revision and candidate_revision != str(detail.get("revision_id")):
-            results.append({
-                "number": number,
-                "question_id": qid,
-                "status": "needs_review",
-                "reason": "matched revision is not the current published revision",
-                "wrote": False,
-            })
             continue
         grade = grade_answers(detail, {"ocr": answer})
         if grade["status"] == "needs_review":
@@ -707,7 +935,15 @@ async def submit_qcore_paper_ocr_sheet(
             if sheet_id
             else f"paper-sheet-{uuid.uuid4().hex}-{number}"
         )
-        knowledge = (detail.get("knowledge_mappings") or [{}])[0].get("node_id", "")
+        knowledge, mappings = _primary_knowledge(detail)
+        sheet_target = _sheet_dir() / sheet_id
+        sheet_target.mkdir(parents=True, exist_ok=True)
+        suffix = Path(file.filename or "").suffix.lower()
+        if suffix not in {".jpg", ".jpeg", ".png", ".webp"}:
+            suffix = ".jpg"
+        image_name = f"page-{int(page)}{suffix}"
+        (sheet_target / image_name).write_bytes(content)
+        image_path = f"paper_sheets/{sheet_id}/{image_name}"
         outcome = QcLearningStore().record_graded_submission(
             qid,
             str(detail["revision_id"]),
@@ -717,6 +953,15 @@ async def submit_qcore_paper_ocr_sheet(
             quality={"correct": 1.0, "partial": 0.4, "incorrect": 0.0}[grade["status"]],
             knowledge_point_id=knowledge,
             feedback=f"sheet OCR number={number}; {grade.get('reason', '')}",
+            source="photo",
+            visual_context={
+                "source": "photo",
+                "sheet_id": sheet_id,
+                "page": int(page),
+                "image_path": image_path,
+                "image_sha256": hashlib.sha256(content).hexdigest(),
+                "ocr_engine": (ocr or {}).get("engine") or "",
+            },
         )
         results.append({
             "number": number,
@@ -724,10 +969,11 @@ async def submit_qcore_paper_ocr_sheet(
             "revision_id": detail["revision_id"],
             "status": grade["status"],
             "answer": answer,
-            "match_score": score,
+            "match_score": float(top.get("score") or 0.0),
             "wrote": True,
             "attempt": outcome,
             "knowledge_point_id": knowledge,
+            "knowledge_mappings": mappings,
         })
     response_body = {
         "ocr_engine": (ocr or {}).get("engine"),

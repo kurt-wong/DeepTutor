@@ -210,9 +210,17 @@ class QcLearningStore:
         knowledge_point_id: str = "",
         feedback: str = "",
         error_type: str = "deviation",
+        source: str = "paper",
+        visual_context: dict[str, Any] | None = None,
         now: float | None = None,
     ) -> dict[str, Any]:
-        """Record a graded paper/photo submission. result: correct|incorrect|partial."""
+        """Record a graded submission from paper, photo or typed text.
+
+        ``source`` is the submission channel (``paper`` / ``photo`` / ``text``);
+        it is stored on the attempt and the evidence so the learner's history
+        can distinguish how an answer arrived. ``visual_context`` carries
+        source evidence (e.g. the uploaded image path), never question content.
+        """
         if result not in {"correct", "incorrect", "partial"}:
             raise ValueError(f"graded result must be correct/incorrect/partial, got {result!r}")
         now = time.time() if now is None else now
@@ -231,7 +239,17 @@ class QcLearningStore:
                         f"request_id {request_id!r} is bound to "
                         f"({a.question_id}, {a.revision_id})"
                     )
-                return {"attempt_id": request_id, "idempotent_replay": True, "graded": True}
+                return {
+                    "attempt_id": request_id,
+                    "question_id": question_id,
+                    "revision_id": revision_id,
+                    "source": source,
+                    "idempotent_replay": True,
+                    "graded": a.result in {"correct", "incorrect", "partial"},
+                    "result": a.result,
+                    "is_correct": a.is_correct,
+                }
+            extra = dict(visual_context or {})
             attempt = QuizAttempt(
                 question_id=question_id,
                 revision_id=revision_id,
@@ -241,21 +259,27 @@ class QcLearningStore:
                 result=result,  # type: ignore[arg-type]
                 user_answer=answer,
                 timestamp=now,
-                visual_context={"request_id": request_id, "graded": True, "paper": True},
+                visual_context={
+                    "request_id": request_id,
+                    "graded": True,
+                    "source": source,
+                    **extra,
+                },
             )
             evidence = LearningEvidence(
-                evidence_id=f"paper-{request_id}",
+                evidence_id=f"{source}-{request_id}",
                 question_id=question_id,
                 revision_id=revision_id,
                 source_type="qcore",
                 knowledge_point_id=knowledge_point_id,
                 timestamp=now,
-                source="qcore_paper",
+                source=f"qcore_{source}",
                 assessment_type="quiz",
                 result=result,  # type: ignore[arg-type]
                 quality=quality,
                 learner_answer=answer,
-                feedback=feedback or f"paper grading: {result}",
+                feedback=feedback or f"{source} grading: {result}",
+                visual_context={"request_id": request_id, "source": source, **extra},
             )
             progress.quiz_attempts.append(attempt)
             progress.learning_evidence.append(evidence)
@@ -291,13 +315,14 @@ class QcLearningStore:
                     "question_id": question_id,
                     "revision_id": revision_id,
                     "result": result,
-                    "source": "qcore_paper",
+                    "source": f"qcore_{source}",
                 },
             )
             return {
                 "attempt_id": request_id,
                 "question_id": question_id,
                 "revision_id": revision_id,
+                "source": source,
                 "graded": True,
                 "result": result,
                 "is_correct": result == "correct",
@@ -307,6 +332,184 @@ class QcLearningStore:
 
         _progress, outcome = self._store.mutate(QC_BOOK_ID, apply, create=True)
         return outcome
+
+    # ---- 真实作答但无法自动判分（主观题 / 题目或答案不可判） -------------
+    def record_ungraded_submission(
+        self,
+        question_id: str,
+        revision_id: str,
+        request_id: str,
+        answer: str,
+        *,
+        source: str = "text",
+        reason: str = "needs_review",
+        knowledge_point_id: str = "",
+        feedback: str = "",
+        visual_context: dict[str, Any] | None = None,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        """Record a real submission that cannot be scored deterministically.
+
+        The attempt and evidence carry ``result="ungraded"`` / ``is_correct=None``
+        and never create an ErrorRecord or a spaced-repetition state. This is a
+        traceable submission, not a fabricated assessment.
+        """
+        now = time.time() if now is None else now
+        request_id = str(request_id or "").strip()
+        if not request_id or len(request_id) > 128:
+            raise ValueError("request_id must be 1-128 characters")
+        extra = dict(visual_context or {})
+
+        def apply(tx):
+            progress = tx.progress
+            for a in progress.quiz_attempts:
+                if a.visual_context.get("request_id") != request_id:
+                    continue
+                if a.question_id != question_id or a.revision_id != revision_id:
+                    raise RequestIdentityConflict(
+                        f"request_id {request_id!r} is bound to "
+                        f"({a.question_id}, {a.revision_id})"
+                    )
+                graded = a.result in {"correct", "incorrect", "partial"}
+                return {
+                    "attempt_id": request_id,
+                    "question_id": question_id,
+                    "revision_id": revision_id,
+                    "source": source,
+                    "graded": graded,
+                    "result": a.result,
+                    "is_correct": a.is_correct,
+                    "assessment_status": str(
+                        a.visual_context.get("assessment_status")
+                        or ("graded" if graded else "needs_review")
+                    ),
+                    "idempotent_replay": True,
+                }
+            attempt = QuizAttempt(
+                question_id=question_id,
+                revision_id=revision_id,
+                source_type="qcore",
+                knowledge_point_id=knowledge_point_id,
+                is_correct=None,
+                result=None,
+                user_answer=answer,
+                timestamp=now,
+                visual_context={
+                    "request_id": request_id,
+                    "graded": False,
+                    "assessment_status": "needs_review",
+                    "source": source,
+                    **extra,
+                },
+            )
+            evidence = LearningEvidence(
+                evidence_id=f"{source}-{request_id}",
+                question_id=question_id,
+                revision_id=revision_id,
+                source_type="qcore",
+                knowledge_point_id=knowledge_point_id,
+                timestamp=now,
+                source=f"qcore_{source}",
+                assessment_type="qualitative",
+                result="ungraded",
+                quality=None,
+                learner_answer=answer,
+                feedback=feedback or reason,
+                visual_context={
+                    "request_id": request_id,
+                    "source": source,
+                    "assessment_status": "needs_review",
+                    **extra,
+                },
+            )
+            progress.quiz_attempts.append(attempt)
+            progress.learning_evidence.append(evidence)
+            tx.emit(
+                "evidence.recorded",
+                {
+                    "evidence_id": evidence.evidence_id,
+                    "question_id": question_id,
+                    "revision_id": revision_id,
+                    "result": "ungraded",
+                    "source": f"qcore_{source}",
+                },
+            )
+            return {
+                "attempt_id": request_id,
+                "question_id": question_id,
+                "revision_id": revision_id,
+                "source": source,
+                "graded": False,
+                "assessment_status": "needs_review",
+            }
+
+        _progress, outcome = self._store.mutate(QC_BOOK_ID, apply, create=True)
+        return outcome
+
+    # ---- 学习记录读回（学生端「我的学习结果」） --------------------------
+    def records(self, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        """Attempts joined with their evidence/error, newest first.
+
+        Only ``source_type="qcore"`` rows are returned: this is the QCore
+        practice lane, not a global learning-event platform.
+        """
+        limit = max(1, min(int(limit), 200))
+        offset = max(0, int(offset))
+        progress, _ = self._store.mutate(QC_BOOK_ID, lambda tx: None, create=True)
+        attempts = sorted(
+            (a for a in progress.quiz_attempts if a.source_type == "qcore"),
+            key=lambda a: float(a.timestamp or 0),
+            reverse=True,
+        )
+        evidence_by_id = {
+            e.evidence_id: e for e in progress.learning_evidence if e.source_type == "qcore"
+        }
+        errors_by_attempt = {
+            e.attempt_id: e for e in progress.error_records if e.source_type == "qcore"
+        }
+        page = attempts[offset : offset + limit]
+        items = []
+        for attempt in page:
+            request_id = str(attempt.visual_context.get("request_id") or "")
+            evidence = None
+            for prefix in ("paper", "text", "photo", "qcore"):
+                evidence = evidence_by_id.get(f"{prefix}-{request_id}")
+                if evidence is not None:
+                    break
+            error = errors_by_attempt.get(request_id)
+            visual = dict(attempt.visual_context or {})
+            graded = attempt.result in {"correct", "incorrect", "partial"}
+            items.append(
+                {
+                    "attempt_id": request_id,
+                    "question_id": attempt.question_id,
+                    "revision_id": attempt.revision_id,
+                    "source": str(visual.get("source") or "paper"),
+                    "result": attempt.result or "ungraded",
+                    "is_correct": attempt.is_correct,
+                    "graded": graded,
+                    "assessment_status": str(
+                        visual.get("assessment_status")
+                        or ("graded" if graded else "needs_review")
+                    ),
+                    "submitted_at": float(attempt.timestamp or 0),
+                    "answer": attempt.user_answer,
+                    "knowledge_point_id": attempt.knowledge_point_id,
+                    "feedback": evidence.feedback if evidence else "",
+                    "evidence_id": evidence.evidence_id if evidence else "",
+                    "error_id": error.id if error else "",
+                    "error_type": error.error_type.value if error else "",
+                    "image_path": str(visual.get("image_path") or ""),
+                    "ocr_engine": str(visual.get("ocr_engine") or ""),
+                }
+            )
+        return {
+            "total": len(attempts),
+            "count": len(items),
+            "offset": offset,
+            "limit": limit,
+            "items": items,
+        }
 
     # ---- 合法判分 → ErrorRecord（review_only 下不得调用） ----------------
     def record_error(

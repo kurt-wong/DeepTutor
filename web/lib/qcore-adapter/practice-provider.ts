@@ -11,7 +11,7 @@
 // 复习状态：DT 后端 practice/qcore/*（键=question_id+revision_id，无题面/参考答案列）。
 import { apiFetch, apiUrl } from "@/lib/api";
 import { fetchQuestionDetail, qidMap, type QidMapEntry } from "./client";
-import type { QCoreStudentQuestion } from "./types";
+import type { QCoreKnowledgeMapping, QCoreStudentQuestion } from "./types";
 import type { QcReviewResult } from "@/lib/practice-source";
 
 const ROOT = "/api/question-notebook/practice/qcore";
@@ -59,6 +59,128 @@ export async function loadQcorePracticeQuestion(
     },
     identity: qidMap[questionId] ?? null,
   };
+}
+
+export interface QcSubmissionResult {
+  question_id?: string;
+  revision_id?: string;
+  source?: string;
+  status: string;
+  graded: boolean;
+  correct?: boolean | null;
+  assessment_status?: string;
+  reason?: string;
+  expected?: string[] | string | null;
+  got?: string[] | string | null;
+  answer?: string;
+  ocr_text?: string;
+  ocr_engine?: string;
+  image_url?: string;
+  knowledge_point_id?: string;
+  knowledge_mappings?: QCoreKnowledgeMapping[];
+  attempt?: Record<string, unknown> | null;
+  wrote?: boolean;
+}
+
+export interface QcLearningRecordItem {
+  attempt_id: string;
+  question_id: string;
+  revision_id: string;
+  source: string;
+  result: string;
+  is_correct: boolean | null;
+  graded: boolean;
+  assessment_status: string;
+  submitted_at: number;
+  answer: string;
+  knowledge_point_id: string;
+  feedback: string;
+  evidence_id: string;
+  error_id: string;
+  error_type: string;
+  image_path: string;
+  ocr_engine: string;
+}
+
+export interface QcLearningRecords {
+  total: number;
+  count: number;
+  offset: number;
+  limit: number;
+  items: QcLearningRecordItem[];
+}
+
+async function qcPostJson<T>(path: string, body: unknown): Promise<T> {
+  const res = await apiFetch(apiUrl(path), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    const payload = (await res.json().catch(() => ({}))) as { detail?: string };
+    const err = new Error(payload.detail ?? `qcore request failed: ${res.status}`) as Error & {
+      status?: number;
+    };
+    err.status = res.status;
+    throw err;
+  }
+  return (await res.json()) as T;
+}
+
+/** Submit a typed answer for deterministic evaluation + durable learning record. */
+export async function submitQcoreTextAnswer(
+  ref: { questionId: string; revisionId: string },
+  payload: { request_id: string; answer: string },
+): Promise<QcSubmissionResult> {
+  return qcPostJson<QcSubmissionResult>(`${ROOT}/text/submit`, {
+    question_id: ref.questionId,
+    revision_id: ref.revisionId,
+    answer: payload.answer,
+    request_id: payload.request_id,
+  });
+}
+
+/** Submit a photo of the paper answer; OCR runs on the TSC service. */
+export async function submitQcorePhotoAnswer(
+  ref: { questionId: string; revisionId: string },
+  file: File,
+): Promise<QcSubmissionResult> {
+  const form = new FormData();
+  form.append("question_id", ref.questionId);
+  form.append("revision_id", ref.revisionId);
+  form.append("file", file);
+  const res = await apiFetch(apiUrl(`${ROOT}/paper/ocr-submit`), {
+    method: "POST",
+    body: form,
+    cache: "no-store",
+  });
+  const body = (await res.json().catch(() => ({}))) as QcSubmissionResult & {
+    detail?: string;
+  };
+  if (!res.ok) {
+    const err = new Error(String(body.detail ?? `photo submission failed: ${res.status}`)) as Error & {
+      status?: number;
+    };
+    err.status = res.status;
+    throw err;
+  }
+  return body;
+}
+
+/** The learner's own QCore submission history (newest first). */
+export async function fetchQcoreLearningRecords(
+  limit = 50,
+  offset = 0,
+): Promise<QcLearningRecords> {
+  const res = await apiFetch(apiUrl(`${ROOT}/learning/records?limit=${limit}&offset=${offset}`), {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    const payload = (await res.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(payload.detail ?? `learning records failed: ${res.status}`);
+  }
+  return (await res.json()) as QcLearningRecords;
 }
 
 export async function reviewQcorePractice(

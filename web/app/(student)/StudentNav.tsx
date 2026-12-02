@@ -2,10 +2,12 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { BookOpen, MessageSquare, Settings } from "lucide-react";
+import { BookOpen, ClipboardList, MessageSquare, PencilLine, Settings } from "lucide-react";
 
 const items = [
   { href: "/student/chat", label: "Chat", icon: MessageSquare },
+  { href: "/student/practice", label: "练习", icon: PencilLine },
+  { href: "/student/records", label: "学习记录", icon: ClipboardList },
   { href: "/student/papers", label: "题库", icon: BookOpen },
   { href: "/student/settings", label: "设置", icon: Settings },
 ];
