@@ -61,6 +61,9 @@ class OutgoingAttachment(BaseModel):
     filename: str | None = None
     mime_type: str | None = None
     id: str | None = None
+    # Learner-selected regions on an image. Bbox is normalized to the original
+    # image (0..1), so browser zoom never changes the source coordinates.
+    regions: list[dict[str, Any]] | None = None
 
 
 class NotebookReference(BaseModel):

@@ -827,6 +827,133 @@ def _confirm_match(match: dict) -> dict | None:
     return None
 
 
+@router.post("/qcore/photo/regions")
+async def submit_qcore_region_photos(
+    file: UploadFile = File(...),
+    regions: str = Form("[]"),
+    payload: TokenPayload = Depends(require_auth),
+):
+    """Match learner-selected image regions against QCore.
+
+    Each region is cropped from the original image and sent through the same
+    OCR → TSC text match → QCore/Unknown Session path as a single question
+    photo. No Attempt/ErrorRecord is created: a question photo is not proof
+    that the learner answered it.
+    """
+    raw = await file.read()
+    if len(raw) > 30 * 1024 * 1024:
+        raise HTTPException(413, "image too large")
+    try:
+        parsed = json.loads(regions)
+        if not isinstance(parsed, list):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(400, "regions must be a JSON array") from None
+    if len(parsed) > 8:
+        raise HTTPException(400, "at most 8 regions per image")
+
+    try:
+        from PIL import Image, ImageOps
+
+        image = ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).convert("RGB")
+    except Exception as exc:
+        raise HTTPException(422, "could not decode image") from exc
+
+    width, height = image.size
+    results = []
+    for index, region in enumerate(parsed):
+        if not isinstance(region, dict):
+            continue
+        bbox = region.get("bbox") or {}
+        try:
+            x = max(0.0, min(1.0, float(bbox.get("x", 0))))
+            y = max(0.0, min(1.0, float(bbox.get("y", 0))))
+            w = max(0.0, min(1.0 - x, float(bbox.get("width", 0))))
+            h = max(0.0, min(1.0 - y, float(bbox.get("height", 0))))
+        except (TypeError, ValueError):
+            continue
+        if w <= 0 or h <= 0:
+            continue
+        left, top = int(round(x * width)), int(round(y * height))
+        right = max(left + 1, min(width, int(round((x + w) * width))))
+        bottom = max(top + 1, min(height, int(round((y + h) * height))))
+        crop = image.crop((left, top, right, bottom))
+        buffer = io.BytesIO()
+        crop.save(buffer, format="PNG")
+        crop_bytes = buffer.getvalue()
+        intent = str(region.get("intent") or "question")
+        # OCR/TSC/QCore helpers are synchronous HTTP calls; keep them off the
+        # event loop so a slow region match cannot starve the chat WebSocket.
+        ocr = await asyncio.to_thread(_tsc_ocr, crop_bytes, f"region_{index + 1}.png")
+        text = _clean_ocr_text(str((ocr or {}).get("text") or "")).strip()
+        if not text:
+            results.append(
+                {
+                    "index": index,
+                    "intent": intent,
+                    "ocr_text": "",
+                    "decision": "no_text",
+                    "candidates": [],
+                    "matched": False,
+                    "question": None,
+                    "unknown_session_id": None,
+                    "created_learning_record": False,
+                }
+            )
+            continue
+        match = await asyncio.to_thread(_tsc_search_text, text)
+        candidates = (match.get("candidates") or [])[:5]
+        best = _confirm_match(match)
+        detail = None
+        if best and best.get("question_id"):
+            detail_path = f"/student/questions/{_urlparse.quote(str(best['question_id']))}"
+            response = await asyncio.to_thread(
+                _qcore_proxy_get,
+                detail_path,
+                {"X-QCore-Teaching-Content": "true"},
+            )
+            if response.status_code == 200:
+                try:
+                    detail = json.loads(response.body.decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    detail = None
+        session_id = None
+        if detail is None:
+            session_id = uuid.uuid4().hex
+            target = _unknown_photo_dir()
+            target.mkdir(parents=True, exist_ok=True)
+            (target / f"{session_id}.json").write_text(
+                json.dumps(
+                    {
+                        "session_id": session_id,
+                        "source": "chat_selected_region",
+                        "region_index": index,
+                        "intent": intent,
+                        "ocr_text": text[:12000],
+                        "candidates": candidates,
+                        "decision": match.get("decision"),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+        results.append(
+            {
+                "index": index,
+                "intent": intent,
+                "ocr_text": text[:8000],
+                "decision": match.get("decision"),
+                "candidates": candidates,
+                "matched": detail is not None,
+                "question": detail,
+                "unknown_session_id": session_id,
+                "created_learning_record": False,
+            }
+        )
+    return {"regions": results, "created_learning_record": False}
+
+
 @router.post("/qcore/photo/question")
 async def submit_qcore_question_photo(
     file: UploadFile = File(...),

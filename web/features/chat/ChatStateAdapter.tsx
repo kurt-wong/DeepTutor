@@ -129,6 +129,7 @@ interface OutgoingAttachment {
   base64?: string;
   filename?: string;
   mime_type?: string;
+  regions?: import("@/features/chat/model/image-regions").ImageRegion[];
 }
 
 interface NotebookReferencePayload {
@@ -326,6 +327,7 @@ export interface MessageAttachment {
   sha256?: string;
   title?: string;
   caption?: string;
+  regions?: import("@/features/chat/model/image-regions").ImageRegion[];
 }
 
 export interface MessageRequestSnapshot {
@@ -1888,6 +1890,7 @@ export function hydrateMessageAttachments(
         sha256: item.sha256,
         title: item.title,
         caption: item.caption,
+        regions: (item as MessageAttachment).regions,
       }))
     : [];
 }
@@ -3113,6 +3116,7 @@ export function ChatStateAdapterProvider({
         base64: a.base64,
         url: a.url,
         mime_type: a.mime_type,
+        regions: a.regions,
       }));
       const currentState = stateRef.current;
       let key = currentState.selectedKey;
@@ -3190,6 +3194,7 @@ export function ChatStateAdapterProvider({
           base64: a.base64,
           url: a.url,
           mime_type: a.mime_type,
+          regions: a.regions,
         })) ?? (exactReplay ? undefined : msgAttachments);
       const effectiveConfig = exactReplay ? replaySnapshot?.config : config ?? replaySnapshot?.config;
       const effectiveNotebookReferences =

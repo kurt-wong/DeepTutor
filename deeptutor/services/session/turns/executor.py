@@ -67,6 +67,80 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _expand_region_crops(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Turn learner-selected image regions into ordinary image attachments.
+
+    The original record stays untouched (apart from carrying the selection
+    metadata). Each crop gets its own attachment record, so the existing
+    OCR/multimodal pipeline consumes it exactly like any other image without
+    knowing about the selection UI.
+    """
+    expanded = list(records)
+    try:
+        import base64
+        import uuid
+        from io import BytesIO
+
+        from PIL import Image, ImageOps
+    except Exception:
+        logger.warning("region crop support unavailable; keeping original images only")
+        return expanded
+
+    for record in records:
+        if str(record.get("type") or "") != "image":
+            continue
+        regions = record.get("regions") or []
+        if not isinstance(regions, list) or not regions:
+            continue
+        raw_value = str(record.get("base64") or "")
+        if not raw_value:
+            continue
+        try:
+            raw = base64.b64decode(raw_value.split(",", 1)[-1], validate=False)
+            image = ImageOps.exif_transpose(Image.open(BytesIO(raw))).convert("RGB")
+            width, height = image.size
+        except Exception as exc:
+            logger.warning("could not decode image for region crops: %s", exc)
+            continue
+        parent_id = str(record.get("id") or "")
+        for index, region in enumerate(regions):
+            if not isinstance(region, dict):
+                continue
+            bbox = region.get("bbox") or {}
+            try:
+                x = float(bbox.get("x", 0))
+                y = float(bbox.get("y", 0))
+                w = float(bbox.get("width", 0))
+                h = float(bbox.get("height", 0))
+            except (TypeError, ValueError):
+                continue
+            x, y = max(0.0, min(1.0, x)), max(0.0, min(1.0, y))
+            w, h = max(0.0, min(1.0 - x, w)), max(0.0, min(1.0 - y, h))
+            if w <= 0 or h <= 0:
+                continue
+            left, top = int(round(x * width)), int(round(y * height))
+            right = max(left + 1, int(round((x + w) * width)))
+            bottom = max(top + 1, int(round((y + h) * height)))
+            crop = image.crop((left, top, min(right, width), min(bottom, height)))
+            buffer = BytesIO()
+            crop.save(buffer, format="PNG")
+            intent = str(region.get("intent") or "question")
+            expanded.append(
+                {
+                    "type": "image",
+                    "url": "",
+                    "base64": base64.b64encode(buffer.getvalue()).decode("ascii"),
+                    "filename": f"region_{index + 1}_{intent}.png",
+                    "mime_type": "image/png",
+                    "id": uuid.uuid4().hex[:12],
+                    "regions": [],
+                    "region_parent_id": parent_id,
+                    "region_intent": intent,
+                }
+            )
+    return expanded
+
+
 class TurnExecutor:
     if TYPE_CHECKING:
         store: SessionStoreProtocol
@@ -327,8 +401,15 @@ class TurnExecutor:
                     "filename": item.get("filename", ""),
                     "mime_type": item.get("mime_type", ""),
                     "id": item.get("id", "") or _uuid.uuid4().hex[:12],
+                    "regions": item.get("regions") or [],
                 }
                 attachment_records.append(record)
+
+            # Learner-selected regions are part of the original image's
+            # attachment record. Materialize each region as a normal image
+            # attachment so the existing OCR / multimodal pipeline can consume
+            # it without knowing about the selection UI.
+            attachment_records = _expand_region_crops(attachment_records)
 
             # Persist original bytes to the attachment store before extraction
             # so the frontend preview drawer can fetch the file later. The
@@ -493,6 +574,7 @@ class TurnExecutor:
                     mime_type=r.get("mime_type", ""),
                     id=r.get("id", ""),
                     extracted_text=r.get("extracted_text", ""),
+                    regions=r.get("regions") or [],
                 )
                 for r in attachment_records
             ]

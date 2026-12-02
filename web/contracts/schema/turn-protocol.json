@@ -398,6 +398,22 @@
           "default": null,
           "title": "Mime Type"
         },
+        "regions": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Regions"
+        },
         "type": {
           "title": "Type",
           "type": "string"

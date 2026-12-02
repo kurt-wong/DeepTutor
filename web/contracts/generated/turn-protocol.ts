@@ -348,9 +348,23 @@ export interface OutgoingAttachment {
   filename?: Filename;
   id?: Id;
   mime_type?: MimeType;
+  regions?: Regions;
   type: Type;
   url?: Url;
 }
+export type Regions =
+  | Array<{
+      region_id: string;
+      bbox: {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+      };
+      intent: string;
+      order: number;
+    }>
+  | null;
 /**
  * This interface was referenced by `TurnProtocolDocument`'s JSON-Schema
  * via the `definition` "BookReference".

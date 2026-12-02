@@ -92,6 +92,7 @@ import {
   toOutgoingAttachment,
   type PendingAttachment,
 } from "@/features/chat/controllers/pending-attachments";
+import type { ImageRegion } from "@/features/chat/model/image-regions";
 import { readChatLaunchIntent } from "@/lib/chat-launch-intent";
 import { useAttachmentLimits } from "@/lib/attachment-limits";
 import {
@@ -1236,9 +1237,16 @@ export default function ChatWorkspace() {
   );
   /* ---- URL-driven session loading ---- */
 
+  const chatRouteBase = useCallback(() => {
+    if (typeof window !== "undefined" && window.location.pathname.startsWith("/student")) {
+      return "/student/chat";
+    }
+    return "/chat";
+  }, []);
+
   const navigateToHome = useCallback(() => {
-    router.replace(scopedUrl("/chat"), { scroll: false });
-  }, [router]);
+    router.replace(scopedUrl(chatRouteBase()), { scroll: false });
+  }, [router, chatRouteBase]);
 
   /** Abort in-flight load + navigate home. */
   const cancelSessionLoad = useCallback(() => {
@@ -1388,11 +1396,11 @@ export default function ChatWorkspace() {
       !sessionIdParam &&
       state.sessionId !== entrySessionId.current
     ) {
-      router.replace(scopedUrl(`/chat/${encodeURIComponent(state.sessionId)}`, state.workspaceId || ""), {
+      router.replace(scopedUrl(`${chatRouteBase()}/${encodeURIComponent(state.sessionId)}`, state.workspaceId || ""), {
         scroll: false,
       });
     }
-  }, [state.sessionId, state.workspaceId, sessionIdParam, router]);
+  }, [state.sessionId, state.workspaceId, sessionIdParam, router, chatRouteBase]);
 
   useEffect(() => {
     setActiveSessionId(state.sessionId || sessionIdParam || null);
@@ -1646,6 +1654,12 @@ export default function ChatWorkspace() {
 
   const removeAttachment = useCallback((index: number) => {
     setAttachments((prev) => prev.filter((_, i) => i !== index));
+  }, []);
+
+  const updateAttachmentRegions = useCallback((index: number, regions: ImageRegion[]) => {
+    setAttachments((prev) =>
+      prev.map((attachment, i) => (i === index ? { ...attachment, regions } : attachment)),
+    );
   }, []);
 
   const handlePreviewPendingAttachment = useCallback(
@@ -3031,6 +3045,7 @@ export default function ChatWorkspace() {
                 awaitingUserReply={awaitingUserReply}
                 onRemoveAttachment={removeAttachment}
                 onPreviewAttachment={handlePreviewPendingAttachment}
+                onUpdateAttachmentRegions={updateAttachmentRegions}
                 onRemoveHistory={handleRemoveHistory}
                 onRemoveAgent={handleRemoveAgent}
                 onRemoveBookReference={handleRemoveBookReference}

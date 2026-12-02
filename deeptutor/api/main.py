@@ -4,6 +4,7 @@ import logging
 import sys
 
 from fastapi import FastAPI, Request
+from fastapi import Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 
@@ -515,6 +516,19 @@ _router_loader = RouterLoader(
 from deeptutor.api.module_routes import mount_module_routes
 
 mount_module_routes(app, _router_loader)
+
+# Paper Library is an AITutors product module, not an upstream DeepTutor
+# module. Keep it behind the same authenticated boundary and separate from
+# QCore question tables.
+from deeptutor.api.routers.auth import require_auth  # noqa: E402
+from deeptutor.api.routers.papers import router as papers_router  # noqa: E402
+
+app.include_router(
+    papers_router,
+    prefix="/api/papers",
+    tags=["papers"],
+    dependencies=[Depends(require_auth)],
+)
 
 
 @app.get("/")

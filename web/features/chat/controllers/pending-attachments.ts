@@ -4,6 +4,7 @@ import {
   extractBase64FromDataUrl,
   readFileAsDataUrl,
 } from "@/lib/file-attachments";
+import type { ImageRegion } from "@/features/chat/model/image-regions";
 
 export interface PendingAttachment {
   type: string;
@@ -14,6 +15,8 @@ export interface PendingAttachment {
   mimeType?: string;
   /** A quote's own text (``type: "quote"``), for the composer to show. */
   text?: string;
+  /** Normalized question/answer regions selected on this image. */
+  regions?: ImageRegion[];
 }
 
 /** What one composer attachment becomes on the wire. */
@@ -22,12 +25,14 @@ export function toOutgoingAttachment(attachment: PendingAttachment): {
   filename: string;
   base64?: string;
   mime_type?: string;
+  regions?: ImageRegion[];
 } {
   return {
     type: attachment.type,
     filename: attachment.filename,
     base64: attachment.base64,
     mime_type: attachment.mimeType,
+    regions: attachment.regions,
   };
 }
 

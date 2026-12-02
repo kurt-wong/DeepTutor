@@ -294,3 +294,9 @@ dmypy.json
 *.mp3
 *.wav
 *.ogg
+
+# Isolated Next build roots and archived stale builds
+web/.next_run/
+web/.next_run.*/
+web/.next.legacy-*/
+web/.next-deeptutor.legacy-*/

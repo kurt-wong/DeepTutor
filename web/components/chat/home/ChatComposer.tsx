@@ -100,6 +100,8 @@ import AttachmentProcessingStatus from "./AttachmentProcessingStatus";
 import { QuotedPassage } from "./QuotedPassage";
 import { isQuoteAttachment, quoteText } from "@/lib/quote-attachments";
 import type { AttachmentProcessingItem } from "@/features/chat/selectors/attachment-processing";
+import type { ImageRegion } from "@/features/chat/model/image-regions";
+import ImageRegionPicker from "@/features/chat/components/ImageRegionPicker";
 import Tooltip from "@/shared/ui/Tooltip";
 import { useCapabilityLabel } from "@/features/ui-layout/tokens";
 import { usePageCustomization } from "@/context/PageCustomizationContext";
@@ -113,6 +115,7 @@ interface PendingAttachment {
   size?: number;
   mimeType?: string;
   text?: string;
+  regions?: ImageRegion[];
 }
 
 interface KnowledgeBase {
@@ -289,6 +292,7 @@ export default memo(function ChatComposer({
   onSend,
   onRemoveAttachment,
   onPreviewAttachment,
+  onUpdateAttachmentRegions,
   onRemoveHistory,
   onRemoveAgent,
   onRemoveBookReference,
@@ -445,6 +449,7 @@ export default memo(function ChatComposer({
   onSend: (content: string) => void;
   onRemoveAttachment: (index: number) => void;
   onPreviewAttachment?: (index: number) => void;
+  onUpdateAttachmentRegions?: (index: number, regions: ImageRegion[]) => void;
   onRemoveHistory: (sessionId: string) => void;
   onRemoveAgent: (sessionId: string) => void;
   onRemoveBookReference: (bookId: string) => void;
@@ -525,6 +530,8 @@ export default memo(function ChatComposer({
   const [hasContent, setHasContent] = useState(false);
   const [moreCapsOpen, setMoreCapsOpen] = useState(false);
   const [lastCapMenuOpen, setLastCapMenuOpen] = useState(capMenuOpen);
+  const [regionPickerIndex, setRegionPickerIndex] = useState<number | null>(null);
+  const [regionMatchStatus, setRegionMatchStatus] = useState<string>("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const restoreFocusOnReturnRef = useRef(false);
   const inputHandleRef = useRef<ComposerInputHandle>(null);
@@ -922,6 +929,43 @@ export default memo(function ChatComposer({
     draftLocationRef.current = currentWorkspaceDraftLocation();
     scheduleDraftSave();
   }, [scheduleDraftSave]);
+
+  const matchRegions = async (index: number, regions: ImageRegion[]) => {
+    const attachment = attachments[index];
+    if (!attachment?.base64) return;
+    setRegionMatchStatus("正在匹配 QCore…");
+    try {
+      const binary = atob(attachment.base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+      const form = new FormData();
+      form.append(
+        "file",
+        new Blob([bytes], { type: attachment.mimeType || "image/png" }),
+        attachment.filename || "image.png",
+      );
+      form.append("regions", JSON.stringify(regions));
+      const response = await fetch(
+        "/api/question-notebook/practice/qcore/photo/regions",
+        { method: "POST", body: form },
+      );
+      const data = (await response.json()) as {
+        detail?: string;
+        regions?: Array<{ matched?: boolean; intent?: string; candidates?: unknown[]; question?: unknown }>;
+      };
+      if (!response.ok) throw new Error(data.detail || `匹配失败（${response.status}）`);
+      const results = data.regions ?? [];
+      const matched = results.filter((item) => item.matched).length;
+      const unknown = results.length - matched;
+      setRegionMatchStatus(
+        results.length
+          ? `选区已处理：QCore 匹配 ${matched} 个，未知题 ${unknown} 个。${matched ? "已作为正式题目上下文。" : "将按未知题讲解。"}`
+          : "选区已保存，但没有可识别区域。",
+      );
+    } catch (error) {
+      setRegionMatchStatus(error instanceof Error ? error.message : "选区匹配失败");
+    }
+  };
 
   const doSend = useCallback(
     (content: string) => {
@@ -1383,7 +1427,27 @@ export default memo(function ChatComposer({
               />
             ) : null,
           )}
-          <SelectedResources items={contextTreeItems}/>
+          {attachments.some((file) => file.type === "image" && file.previewUrl) ? (
+            <div className="flex flex-wrap gap-2 px-4 pt-2">
+              {attachments.map((file, index) =>
+                file.type === "image" && file.previewUrl ? (
+                  <button
+                    key={`region-picker-${index}`}
+                    type="button"
+                    onClick={() => setRegionPickerIndex(index)}
+                    className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 text-[11.5px] text-[var(--foreground)] hover:border-[var(--primary)]"
+                  >
+                    框选题目区域
+                    {file.regions?.length ? `（已选 ${file.regions.length}）` : ""}
+                  </button>
+                ) : null,
+              )}
+            </div>
+          ) : null}
+          <SelectedResources items={contextTreeItems} />
+          {regionMatchStatus ? (
+            <p className="px-4 pt-2 text-[11px] text-[var(--muted-foreground)]">{regionMatchStatus}</p>
+          ) : null}
           <AttachmentProcessingStatus items={attachmentProcessing} />
           {inputFooter}
           <ComposerInput
@@ -1721,6 +1785,19 @@ export default memo(function ChatComposer({
             </div>
           </div>
         </div>
+        {regionPickerIndex !== null && attachments[regionPickerIndex]?.previewUrl ? (
+          <ImageRegionPicker
+            open
+            imageUrl={attachments[regionPickerIndex]!.previewUrl!}
+            initialRegions={attachments[regionPickerIndex]!.regions ?? []}
+            onClose={() => setRegionPickerIndex(null)}
+            onSave={(regions) => {
+              onUpdateAttachmentRegions?.(regionPickerIndex, regions);
+              setRegionPickerIndex(null);
+              void matchRegions(regionPickerIndex, regions);
+            }}
+          />
+        ) : null}
         {trayMode || (resourceCatalog && resourceSelection && onResourceSelectionChange) || trayCreate || answerMode || partnerLinks || trayEnd ? (
           <ComposerTray
             controls={controls}
