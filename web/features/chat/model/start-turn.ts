@@ -25,6 +25,7 @@ export interface StartTurnInput {
   capabilityConfig?: Record<string, unknown>;
   allowedCapabilityConfigKeys?: readonly string[];
   attachments?: OutgoingAttachment[];
+  qcoreReferences?: import("@/features/chat/model/qcore-reference").QCoreReference[];
   notebookReferences?: NotebookReference[];
   historyReferences?: string[];
   partnerGroupReferences?: Array<Record<string, unknown>>;

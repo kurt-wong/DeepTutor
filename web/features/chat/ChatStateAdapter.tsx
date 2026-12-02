@@ -43,6 +43,7 @@ import {
 } from "@/features/chat/model/protocol";
 import { UnifiedTurnClient } from "@/features/chat/transport/UnifiedTurnClient";
 import { buildStartTurnInput } from "@/features/chat/controllers/buildStartTurnInput";
+import type { QCoreReference } from "@/features/chat/model/qcore-reference";
 import { notifySessionsChanged } from "@/lib/session-events";
 import {
   getSession,
@@ -154,6 +155,7 @@ export interface SendMessageOptions {
   replacedMessageId?: number;
   bookReferences?: BookReferencePayload[];
   readingReferences?: ReadingReferencePayload[];
+  qcoreReferences?: QCoreReference[];
   /** Edit-branching: when set, the new user message is inserted as a
    *  sibling under this parent rather than appended to the session tail.
    *  ``null`` means "explicitly attach to the session root". */
@@ -347,6 +349,7 @@ export interface MessageRequestSnapshot {
   knowledgeBases: string[];
   language: string;
   attachments?: MessageAttachment[];
+  qcoreReferences?: QCoreReference[];
   config?: Record<string, unknown>;
   notebookReferences?: NotebookReferencePayload[];
   historyReferences?: HistoryReferencePayload;
@@ -3279,6 +3282,9 @@ export function ChatStateAdapterProvider({
         ...(effectiveAttachments?.length
           ? { attachments: effectiveAttachments }
           : {}),
+        ...(options?.qcoreReferences?.length
+          ? { qcoreReferences: options.qcoreReferences }
+          : {}),
         ...(snapshotConfig && Object.keys(snapshotConfig).length > 0
           ? { config: snapshotConfig }
           : {}),
@@ -3458,6 +3464,10 @@ export function ChatStateAdapterProvider({
         autoRoute: typeof autoRoute === "boolean" ? autoRoute : null,
         capabilityOnce,
         attachments: effectiveAttachments,
+        qcoreReferences:
+          options?.qcoreReferences ??
+          replaySnapshot?.qcoreReferences ??
+          [],
         language: effectiveLanguage,
         // A draft has no session to PATCH yet. Persist its selector with the
         // first turn; existing sessions use their server-side preference.

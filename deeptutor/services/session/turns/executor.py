@@ -370,6 +370,7 @@ class TurnExecutor:
                 payload.get("partner_group_references")
             )
             question_notebook_references = payload.get("question_notebook_references", []) or []
+            qcore_references = payload.get("qcore_references", []) or []
             book_context_result = SourceContext()
             if payload.get("book_references"):
                 require_module("books")
@@ -896,6 +897,21 @@ class TurnExecutor:
                 if context_parts:
                     context_parts.append(f"[User Question]\n{raw_user_content}")
                     effective_user_message = "\n\n".join(context_parts)
+
+            # A confirmed QCore identity is authoritative formal fact, not a
+            # second image description. Re-read it from the Student API and
+            # place it before the learner's question in the model context.
+            qcore_formal_context = ""
+            if qcore_references:
+                from deeptutor.services.qcore_context import build_qcore_context
+
+                qcore_formal_context = await asyncio.to_thread(
+                    build_qcore_context, qcore_references
+                )
+            if qcore_formal_context:
+                effective_user_message = (
+                    f"{qcore_formal_context}\n\n[User Question]\n{effective_user_message}"
+                )
 
             # A mastery topic carries materials the learner chose once, in the
             # create-topic wizard. They grounded the outline and were then never

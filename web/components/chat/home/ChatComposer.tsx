@@ -101,6 +101,11 @@ import { QuotedPassage } from "./QuotedPassage";
 import { isQuoteAttachment, quoteText } from "@/lib/quote-attachments";
 import type { AttachmentProcessingItem } from "@/features/chat/selectors/attachment-processing";
 import type { ImageRegion } from "@/features/chat/model/image-regions";
+import type {
+  QCoreCandidate,
+  QCoreReference,
+  QCoreRegionResult,
+} from "@/features/chat/model/qcore-reference";
 import ImageRegionPicker from "@/features/chat/components/ImageRegionPicker";
 import Tooltip from "@/shared/ui/Tooltip";
 import { useCapabilityLabel } from "@/features/ui-layout/tokens";
@@ -293,6 +298,7 @@ export default memo(function ChatComposer({
   onRemoveAttachment,
   onPreviewAttachment,
   onUpdateAttachmentRegions,
+  onQCoreReferencesChange,
   onRemoveHistory,
   onRemoveAgent,
   onRemoveBookReference,
@@ -450,6 +456,7 @@ export default memo(function ChatComposer({
   onRemoveAttachment: (index: number) => void;
   onPreviewAttachment?: (index: number) => void;
   onUpdateAttachmentRegions?: (index: number, regions: ImageRegion[]) => void;
+  onQCoreReferencesChange?: (references: QCoreReference[]) => void;
   onRemoveHistory: (sessionId: string) => void;
   onRemoveAgent: (sessionId: string) => void;
   onRemoveBookReference: (bookId: string) => void;
@@ -532,6 +539,9 @@ export default memo(function ChatComposer({
   const [lastCapMenuOpen, setLastCapMenuOpen] = useState(capMenuOpen);
   const [regionPickerIndex, setRegionPickerIndex] = useState<number | null>(null);
   const [regionMatchStatus, setRegionMatchStatus] = useState<string>("");
+  const [regionMatching, setRegionMatching] = useState(false);
+  const [regionCandidates, setRegionCandidates] = useState<QCoreRegionResult[]>([]);
+  const [selectedQCoreRefs, setSelectedQCoreRefs] = useState<Record<string, QCoreReference>>({});
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const restoreFocusOnReturnRef = useRef(false);
   const inputHandleRef = useRef<ComposerInputHandle>(null);
@@ -934,6 +944,10 @@ export default memo(function ChatComposer({
     const attachment = attachments[index];
     if (!attachment?.base64) return;
     setRegionMatchStatus("正在匹配 QCore…");
+    setRegionMatching(true);
+    setRegionCandidates([]);
+    setSelectedQCoreRefs({});
+    onQCoreReferencesChange?.([]);
     try {
       const binary = atob(attachment.base64);
       const bytes = new Uint8Array(binary.length);
@@ -951,24 +965,76 @@ export default memo(function ChatComposer({
       );
       const data = (await response.json()) as {
         detail?: string;
-        regions?: Array<{ matched?: boolean; intent?: string; candidates?: unknown[]; question?: unknown }>;
+        regions?: QCoreRegionResult[];
       };
       if (!response.ok) throw new Error(data.detail || `匹配失败（${response.status}）`);
       const results = data.regions ?? [];
+      const awaiting = results.filter(
+        (item) => item.requires_confirmation || item.match_status === "awaiting_user_confirmation",
+      );
+      const autoRefs: Record<string, QCoreReference> = {};
+      for (const item of results) {
+        if (!item.matched || item.match_status !== "auto_confirmed") continue;
+        const question = (item.question ?? {}) as Record<string, unknown>;
+        const questionId = String(question.question_id ?? "");
+        if (!questionId) continue;
+        const key = String(item.region_id || item.index);
+        autoRefs[key] = {
+          question_id: questionId,
+          revision_id: String(question.revision_id ?? ""),
+          region_id: String(item.region_id || item.index),
+          match_status: "auto_confirmed",
+        };
+      }
+      setRegionCandidates(awaiting);
+      setSelectedQCoreRefs(autoRefs);
+      const refs = Object.values(autoRefs);
+      onQCoreReferencesChange?.(refs);
       const matched = results.filter((item) => item.matched).length;
       const unknown = results.length - matched;
       setRegionMatchStatus(
         results.length
-          ? `选区已处理：QCore 匹配 ${matched} 个，未知题 ${unknown} 个。${matched ? "已作为正式题目上下文。" : "将按未知题讲解。"}`
+          ? awaiting.length
+            ? `选区已处理：${matched} 个自动确认，${awaiting.length} 个需要你选择候选，${unknown} 个未知题。`
+            : `选区已处理：QCore 匹配 ${matched} 个，未知题 ${unknown} 个。${matched ? "已带入正式题目上下文。" : "将按未知题讲解。"}`
           : "选区已保存，但没有可识别区域。",
       );
     } catch (error) {
       setRegionMatchStatus(error instanceof Error ? error.message : "选区匹配失败");
+    } finally {
+      setRegionMatching(false);
     }
+  };
+
+  const selectCandidate = (result: QCoreRegionResult, candidate: QCoreCandidate) => {
+    const questionId = String(candidate.question_id ?? "");
+    if (!questionId) return;
+    const key = String(result.region_id || result.index);
+    const next = {
+      ...selectedQCoreRefs,
+      [key]: {
+        question_id: questionId,
+        revision_id: String(candidate.revision_id ?? ""),
+        region_id: key,
+        match_status: "user_confirmed" as const,
+      },
+    };
+    setSelectedQCoreRefs(next);
+    setRegionCandidates((previous) => previous.filter((item) => item !== result));
+    onQCoreReferencesChange?.(Object.values(next));
+    setRegionMatchStatus("已采用你确认的 QCore 题目；正式事实将带入本轮 Chat。");
   };
 
   const doSend = useCallback(
     (content: string) => {
+      if (regionMatching) {
+        setRegionMatchStatus("正在确认 QCore 题目，完成后再发送；避免无正式上下文直接回答。");
+        return false;
+      }
+      if (regionCandidates.length) {
+        setRegionMatchStatus("请先选择一个候选题目，或选择按未知题讲解。");
+        return false;
+      }
       // Keyboard and button submissions share the same admission checks.
       // A refused submission must leave the draft in the input.
       if (isStreaming && !awaitingUserReply) return false;
@@ -1002,7 +1068,7 @@ export default memo(function ChatComposer({
       return true;
     },
     [awaitingUserReply, capabilityConfigConfirmed, capabilityNeedsConfig,
-      cancelDraftSave, enqueueDraftWrite, focusTextarea, isStreaming, onRequestConfigConfirm, onSend],
+      cancelDraftSave, enqueueDraftWrite, focusTextarea, isStreaming, onRequestConfigConfirm, onSend, regionMatching, regionCandidates.length],
   );
 
   const { board: taskBoard } = useTaskBoard();
@@ -1447,6 +1513,60 @@ export default memo(function ChatComposer({
           <SelectedResources items={contextTreeItems} />
           {regionMatchStatus ? (
             <p className="px-4 pt-2 text-[11px] text-[var(--muted-foreground)]">{regionMatchStatus}</p>
+          ) : null}
+          {regionCandidates.length ? (
+            <div className="mx-4 mt-2 rounded-lg border border-amber-300 bg-amber-50/70 p-2">
+              <p className="mb-1 text-[11px] font-medium text-amber-900">
+                多个候选，请选择你要使用的正式题目
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setRegionCandidates([]);
+                  setSelectedQCoreRefs({});
+                  onQCoreReferencesChange?.([]);
+                  setRegionMatchStatus("未采用候选题目，本轮按未知题讲解，不会使用候选的正式答案。");
+                }}
+                className="mb-1 text-[10px] text-amber-800 underline"
+              >
+                跳过确认，按未知题讲解
+              </button>
+              {regionCandidates.map((result) => (
+                <div key={`candidate-${result.region_id || result.index}`} className="mt-1">
+                  <p className="text-[10px] text-amber-800">
+                    区域 {result.index + 1} · {result.intent || "question"}
+                  </p>
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {(result.candidates ?? []).slice(0, 5).map((candidate, candidateIndex) => {
+                      const label = [
+                        candidate.printed_number ? `题号 ${candidate.printed_number}` : "",
+                        candidate.question_type || "",
+                        candidate.title
+                          ? String(candidate.title).replace(/\s+/g, " ").slice(0, 48)
+                          : candidate.source_document_id || "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ");
+                      return (
+                        <button
+                          key={`${result.index}-${candidate.question_id ?? candidateIndex}`}
+                          type="button"
+                          onClick={() => selectCandidate(result, candidate)}
+                          className="rounded border border-amber-400 bg-white px-2 py-1 text-left text-[10.5px] text-amber-950 hover:bg-amber-100"
+                        >
+                          {label || `候选 ${candidateIndex + 1}`}
+                          {typeof candidate.score === "number" ? (
+                            <span className="ml-1 text-amber-700">
+                              （匹配分 {candidate.score.toFixed(3)}）
+                            </span>
+                          ) : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
           ) : null}
           <AttachmentProcessingStatus items={attachmentProcessing} />
           {inputFooter}

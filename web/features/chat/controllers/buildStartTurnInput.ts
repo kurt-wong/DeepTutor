@@ -83,6 +83,7 @@ export function buildStartTurnInput(input: StartTurnInput): StartTurnCommand {
       : {}),
     config: capabilityConfig(input),
     attachments: input.attachments ?? [],
+    qcore_references: input.qcoreReferences ?? [],
     notebook_references: input.notebookReferences ?? [],
     history_references: input.historyReferences ?? [],
     partner_group_references: input.partnerGroupReferences ?? [],

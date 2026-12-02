@@ -25,6 +25,12 @@ export type MimeType = string | null;
 export type Type = string;
 export type Url = string | null;
 export type Attachments = OutgoingAttachment[];
+export type QCoreReferences = {
+  question_id: string;
+  revision_id?: string;
+  region_id?: string;
+  match_status?: string;
+}[];
 export type AutoRoute = boolean | null;
 export type BookId = string;
 export type PageIds = string[];
@@ -319,6 +325,7 @@ export interface StartTurnCommand {
   preserve_session_preferences?: PreserveSessionPreferences;
   protocol_version: ProtocolVersion;
   question_notebook_references?: QuestionNotebookReferences;
+  qcore_references?: QCoreReferences;
   reading_material_id?: ReadingMaterialId;
   reading_material_revision?: ReadingMaterialRevision;
   reading_references?: ReadingReferences;

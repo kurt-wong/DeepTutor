@@ -827,9 +827,42 @@ def _confirm_match(match: dict) -> dict | None:
     return None
 
 
+def _region_match_decision(match: dict) -> dict[str, object]:
+    """Decide whether a region may be auto-confirmed.
+
+    A single strong candidate can be adopted. Multiple competitive candidates
+    must be confirmed by the learner; the top-1 rank alone is not evidence of
+    identity. The score is a ranking signal, not a calibrated probability.
+    """
+    candidates = list((match.get("candidates") or [])[:5])
+    if not candidates:
+        return {"status": "unmatched", "confirmed": None, "requires_confirmation": False}
+    top = candidates[0]
+    top_score = float(top.get("score") or 0.0)
+    high = top_score >= 0.55 or str(match.get("decision") or "") == "high_confidence"
+    if not high:
+        return {
+            "status": "low_confidence",
+            "confirmed": None,
+            "requires_confirmation": False,
+        }
+    if len(candidates) > 1:
+        second_score = float(candidates[1].get("score") or 0.0)
+        if top_score - second_score < 0.05:
+            return {
+                "status": "awaiting_user_confirmation",
+                "confirmed": None,
+                "requires_confirmation": True,
+            }
+    return {
+        "status": "auto_confirmed",
+        "confirmed": top,
+        "requires_confirmation": False,
+    }
+
+
 @router.post("/qcore/photo/regions")
-async def submit_qcore_region_photos(
-    file: UploadFile = File(...),
+async def submit_qcore_region_photos(    file: UploadFile = File(...),
     regions: str = Form("[]"),
     payload: TokenPayload = Depends(require_auth),
 ):
@@ -894,6 +927,8 @@ async def submit_qcore_region_photos(
                     "ocr_text": "",
                     "decision": "no_text",
                     "candidates": [],
+                    "match_status": "unmatched",
+                    "requires_confirmation": False,
                     "matched": False,
                     "question": None,
                     "unknown_session_id": None,
@@ -903,7 +938,8 @@ async def submit_qcore_region_photos(
             continue
         match = await asyncio.to_thread(_tsc_search_text, text)
         candidates = (match.get("candidates") or [])[:5]
-        best = _confirm_match(match)
+        decision = _region_match_decision(match)
+        best = decision.get("confirmed")
         detail = None
         if best and best.get("question_id"):
             detail_path = f"/student/questions/{_urlparse.quote(str(best['question_id']))}"
@@ -918,7 +954,12 @@ async def submit_qcore_region_photos(
                 except (ValueError, UnicodeDecodeError):
                     detail = None
         session_id = None
-        if detail is None:
+        match_status = str(decision.get("status") or "unmatched")
+        if detail is not None:
+            match_status = "auto_confirmed"
+        elif match_status == "auto_confirmed":
+            match_status = "unmatched"
+        if match_status == "unmatched":
             session_id = uuid.uuid4().hex
             target = _unknown_photo_dir()
             target.mkdir(parents=True, exist_ok=True)
@@ -942,9 +983,12 @@ async def submit_qcore_region_photos(
             {
                 "index": index,
                 "intent": intent,
+                "region_id": str(region.get("region_id") or ""),
                 "ocr_text": text[:8000],
                 "decision": match.get("decision"),
                 "candidates": candidates,
+                "match_status": match_status,
+                "requires_confirmation": bool(decision.get("requires_confirmation")),
                 "matched": detail is not None,
                 "question": detail,
                 "unknown_session_id": session_id,

@@ -93,6 +93,7 @@ import {
   type PendingAttachment,
 } from "@/features/chat/controllers/pending-attachments";
 import type { ImageRegion } from "@/features/chat/model/image-regions";
+import type { QCoreReference } from "@/features/chat/model/qcore-reference";
 import { readChatLaunchIntent } from "@/lib/chat-launch-intent";
 import { useAttachmentLimits } from "@/lib/attachment-limits";
 import {
@@ -398,6 +399,7 @@ export default function ChatWorkspace() {
     null,
   );
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  const [qcoreReferences, setQcoreReferences] = useState<QCoreReference[]>([]);
   const attachmentLimits = useAttachmentLimits();
   const [dragging, setDragging] = useState(false);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
@@ -1654,6 +1656,7 @@ export default function ChatWorkspace() {
 
   const removeAttachment = useCallback((index: number) => {
     setAttachments((prev) => prev.filter((_, i) => i !== index));
+    setQcoreReferences([]);
   }, []);
 
   const updateAttachmentRegions = useCallback((index: number, regions: ImageRegion[]) => {
@@ -2191,6 +2194,7 @@ export default function ChatWorkspace() {
         {
           bookReferences: bookReferencesPayload,
           readingReferences: readingReferencesPayload,
+          qcoreReferences,
           ...(retrying && !state.isStreaming
             ? { parentMessageId: retrying.parentMessageId }
             : {}),
@@ -2224,6 +2228,7 @@ export default function ChatWorkspace() {
         setRetryingTurn(null);
       }
       setKBs(retainedKnowledgeBases(state.knowledgeBases, agentNameSet, resourceReuse.policy));
+      setQcoreReferences([]);
       if (!resourceReuse.policy.persona) setPersonaSelection("");
       setResourceSelection({skills: resourceReuse.policy.skills ? state.resourceSelection.skills : [], mcp: resourceReuse.policy.mcp ? state.resourceSelection.mcp : []});
       shouldAutoScrollRef.current = true;
@@ -2244,6 +2249,7 @@ export default function ChatWorkspace() {
     [
       draftTaskIds, state.sessionId, resourceReuse, state.knowledgeBases, state.resourceSelection, agentNameSet, setKBs, setPersonaSelection, setResourceSelection,
       attachments,
+      qcoreReferences,
       bookReferencesPayload,
       readingReferencesPayload,
       historyReferencesPayload,
@@ -3046,6 +3052,7 @@ export default function ChatWorkspace() {
                 onRemoveAttachment={removeAttachment}
                 onPreviewAttachment={handlePreviewPendingAttachment}
                 onUpdateAttachmentRegions={updateAttachmentRegions}
+                onQCoreReferencesChange={setQcoreReferences}
                 onRemoveHistory={handleRemoveHistory}
                 onRemoveAgent={handleRemoveAgent}
                 onRemoveBookReference={handleRemoveBookReference}

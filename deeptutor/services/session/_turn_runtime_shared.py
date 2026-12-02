@@ -894,6 +894,9 @@ def _request_snapshot_metadata(
         snapshot["capabilityRoute"] = dict(capability_route)
     mastery_path_id = _mastery_path_id(payload.get("mastery_path_id"))
     snapshot["masteryPathId"] = mastery_path_id
+    qcore_references = payload.get("qcore_references")
+    if isinstance(qcore_references, list) and qcore_references:
+        snapshot["qcoreReferences"] = list(qcore_references)
     for payload_key, snapshot_key in (
         ("mastery_answer", "masteryAnswer"),
         ("mastery_skip", "masterySkip"),

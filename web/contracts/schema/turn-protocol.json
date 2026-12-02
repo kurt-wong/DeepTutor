@@ -1218,6 +1218,39 @@
           "title": "Question Notebook References",
           "type": "array"
         },
+        "qcore_references": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "match_status": {
+                "default": "user_confirmed",
+                "title": "Match Status",
+                "type": "string"
+              },
+              "question_id": {
+                "title": "Question Id",
+                "type": "string"
+              },
+              "region_id": {
+                "default": "",
+                "title": "Region Id",
+                "type": "string"
+              },
+              "revision_id": {
+                "default": "",
+                "title": "Revision Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "question_id"
+            ],
+            "title": "QCoreReference",
+            "type": "object"
+          },
+          "title": "Qcore References",
+          "type": "array"
+        },
         "reading_material_id": {
           "anyOf": [
             {

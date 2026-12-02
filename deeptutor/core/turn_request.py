@@ -66,6 +66,17 @@ class OutgoingAttachment(BaseModel):
     regions: list[dict[str, Any]] | None = None
 
 
+class QCoreReference(BaseModel):
+    """A learner-confirmed link from a selected region to a QCore revision."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    question_id: str = Field(min_length=1, max_length=128)
+    revision_id: str = Field(default="", max_length=128)
+    region_id: str = Field(default="", max_length=128)
+    match_status: str = Field(default="user_confirmed", max_length=32)
+
+
 class NotebookReference(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -195,6 +206,10 @@ class TurnRequest(BaseModel):
     reading_references: list[ReadingReference] = Field(default_factory=list)
     memory_references: list[MemoryReference] = Field(default_factory=list)
     attachments: list[OutgoingAttachment] = Field(default_factory=list)
+    # Learner-confirmed QCore identities for this turn. The executor fetches
+    # the formal detail from the QCore Student API; the client never supplies
+    # the answer/explanation text itself.
+    qcore_references: list[QCoreReference] = Field(default_factory=list)
     # Per-conversation narrowing of the workspace's skill and MCP selections.
     # Empty means inherit — everything the workspace allows — so a client that
     # never picks behaves exactly as it did before the pickers existed. A
@@ -312,6 +327,7 @@ __all__ = [
     "MemoryReference",
     "NotebookReference",
     "OutgoingAttachment",
+    "QCoreReference",
     "ReadingReference",
     "ReadingViewport",
     "TimedMediaViewport",
