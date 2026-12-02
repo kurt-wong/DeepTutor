@@ -1,5 +1,5 @@
 {
-  "fingerprint": "2b1a84fb91a771ba19969adc19f483e831504997b50bb277628d682fe5cd7c5f",
+  "fingerprint": "0ff4489ed0cb161a9618beaa1f61c9bf697083b65d716ad4c2e61ee2eb3f6d28",
   "routers": {
     "deeptutor.api.routers.auth:router": [
       {
@@ -3510,6 +3510,86 @@
         ]
       },
       {
+        "path": "/qcore/worksheets",
+        "name": "create_qcore_worksheet",
+        "kind": "http",
+        "methods": [
+          "POST"
+        ]
+      },
+      {
+        "path": "/qcore/paper/submit",
+        "name": "submit_qcore_paper",
+        "kind": "http",
+        "methods": [
+          "POST"
+        ]
+      },
+      {
+        "path": "/qcore/paper/ocr-submit",
+        "name": "submit_qcore_paper_ocr",
+        "kind": "http",
+        "methods": [
+          "POST"
+        ]
+      },
+      {
+        "path": "/qcore/paper/ocr-sheet",
+        "name": "submit_qcore_paper_ocr_sheet",
+        "kind": "http",
+        "methods": [
+          "POST"
+        ]
+      },
+      {
+        "path": "/qcore/paper/sheets/{sheet_id}",
+        "name": "get_qcore_paper_sheet",
+        "kind": "http",
+        "methods": [
+          "GET"
+        ]
+      },
+      {
+        "path": "/qcore/photo/regions",
+        "name": "submit_qcore_region_photos",
+        "kind": "http",
+        "methods": [
+          "POST"
+        ]
+      },
+      {
+        "path": "/qcore/photo/question",
+        "name": "submit_qcore_question_photo",
+        "kind": "http",
+        "methods": [
+          "POST"
+        ]
+      },
+      {
+        "path": "/qcore/photo/unknown/{session_id}",
+        "name": "get_unknown_question_photo",
+        "kind": "http",
+        "methods": [
+          "GET"
+        ]
+      },
+      {
+        "path": "/qcore/photo/unknown/{session_id}/rematch",
+        "name": "rematch_unknown_question_photo",
+        "kind": "http",
+        "methods": [
+          "POST"
+        ]
+      },
+      {
+        "path": "/qcore/worksheets/{worksheet_id}.pdf",
+        "name": "get_qcore_worksheet",
+        "kind": "http",
+        "methods": [
+          "GET"
+        ]
+      },
+      {
         "path": "/qcore-acceptance/proxy/student/questions",
         "name": "proxy_acceptance_questions",
         "kind": "http",
@@ -3544,6 +3624,22 @@
       {
         "path": "/qcore/state/{question_id}",
         "name": "qcore_state",
+        "kind": "http",
+        "methods": [
+          "GET"
+        ]
+      },
+      {
+        "path": "/qcore/mastery/summary",
+        "name": "qcore_mastery_summary",
+        "kind": "http",
+        "methods": [
+          "GET"
+        ]
+      },
+      {
+        "path": "/qcore/recommendations",
+        "name": "qcore_recommendations",
         "kind": "http",
         "methods": [
           "GET"
