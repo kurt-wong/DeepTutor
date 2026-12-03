@@ -531,6 +531,9 @@ class AgenticLoopPipeline:
             context=context,
             kb_seed=kb_seed,
         )
+        p41_evidence = (context.metadata or {}).get("p41_evidence")
+        if isinstance(p41_evidence, str) and p41_evidence.strip():
+            user_content = f"{user_content}{p41_evidence}"
         messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
         history = context.runtime.model_history
         if history is not None:

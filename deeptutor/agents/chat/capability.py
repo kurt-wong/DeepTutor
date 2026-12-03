@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
+
 from deeptutor.agents.chat.agentic_pipeline import AgenticChatPipeline
 from deeptutor.core.capability_protocol import TurnCapability
 from deeptutor.core.context import UnifiedContext
@@ -13,5 +16,57 @@ class ChatCapability(TurnCapability):
     manifest = builtin_capability_manifest("chat")
 
     async def run(self, context: UnifiedContext, stream: StreamBus) -> None:
+        # P4.1: one deterministic pre-turn orchestration for the real Chat path.
+        # The feature flag keeps the original chat loop available unchanged.
+        if os.environ.get("DEEPTUTOR_P41_ORCHESTRATOR", "1").strip().lower() not in {
+            "0", "false", "off", "no"
+        }:
+            try:
+                from deeptutor.services import chat_orchestrator
+
+                result = await asyncio.to_thread(
+                    chat_orchestrator.run,
+                    context.session_id,
+                    context.user_message,
+                    context.conversation_history,
+                    context.attachments,
+                    context.metadata,
+                )
+                context.metadata["p41_orchestration"] = {
+                    "intent": result.route.intent,
+                    "modules": result.route.modules,
+                    "reason": result.route.reason,
+                    "answer_mode": result.answer_mode,
+                    "warnings": result.warnings,
+                    "sources": result.sources,
+                }
+                evidence = chat_orchestrator.inject_evidence_text(result)
+                if evidence:
+                    context.metadata["p41_evidence"] = evidence
+                context.metadata["p41_source_footer"] = chat_orchestrator.format_sources(result.sources)
+                context.metadata["p41_sources"] = result.sources
+                context.capability_output.event_metadata["p41_sources"] = result.sources
+                context.capability_output.event_metadata["p41_intent"] = result.route.intent
+            except Exception as exc:  # noqa: BLE001 - never break the original chat
+                context.metadata["p41_orchestration"] = {
+                    "intent": "unavailable",
+                    "modules": [],
+                    "warnings": [f"orchestrator failed: {exc}"],
+                }
+
         pipeline = AgenticChatPipeline(language=context.language)
         await pipeline.run(context, stream)
+        # Minimal student-visible source block: attach it to the final answer
+        # only when the orchestrator produced real sources.  The original text
+        # is untouched when the feature is off or the turn had no evidence.
+        footer = context.metadata.get("p41_source_footer")
+        if isinstance(footer, str) and footer.strip():
+            current = str(context.capability_output.agent_output or "")
+            if "来源：" not in current:
+                context.capability_output.agent_output = f"{current}{footer}"
+            await stream.content(
+                footer,
+                source="chat",
+                stage="responding",
+                metadata={"p41_source_footer": True},
+            )

@@ -1,0 +1,394 @@
+"""DeepTutor P4.1 Chat Orchestrator and deterministic Intent Router.
+
+The orchestrator is a thin coordinator.  It does not store facts and does not
+generate answers; it selects existing modules and assembles citable evidence
+for the existing agent loop.
+
+Modules:
+  * qcore_question  -- QCore Student API (published only)
+  * unified_retrieval -- Knowledge Intelligence Retrieval API
+  * learning_record -- DeepTutor chat_history.db (read-only)
+  * general_llm     -- no evidence, existing chat loop
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+RETRIEVAL_URL = os.environ.get("AITUTORS_RETRIEVAL_URL", "http://127.0.0.1:8810/retrieve")
+QCORE_URL = os.environ.get("QCORE_STUDENT_API_URL", "http://127.0.0.1:8801")
+FLAG = "DEEPTUTOR_P41_ORCHESTRATOR"
+SOURCE_KEYS = ("qcore_question", "teaching_material", "knowledge_node", "learning_record", "ai_generated")
+
+
+@dataclass
+class Route:
+    intent: str
+    modules: list[str]
+    reason: str
+    confidence: float
+    subject: str | None = None
+
+
+@dataclass
+class ModuleResult:
+    module: str
+    status: str
+    sources: list[dict[str, Any]] = field(default_factory=list)
+    evidence: list[dict[str, Any]] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    metadata: dict[str, Any] = field(default_factory=dict)
+    answer_mode: str = "grounded"
+
+
+@dataclass
+class Orchestration:
+    route: Route
+    module_results: list[ModuleResult]
+    evidence_context: str
+    sources: list[dict[str, Any]]
+    answer_mode: str
+    warnings: list[str]
+    active_context: dict[str, Any]
+
+
+# -- deterministic router -------------------------------------------------
+
+KNOWLEDGE_WORDS = ("什么是", "是什么", "解释", "讲解", "知识点", "定义", "规律", "原理",
+                   "怎么理解", "归纳", "总结", "区别", "有哪些", "系统讲")
+QUESTION_WORDS = ("这道题", "题目", "求解", "解答", "答案是", "选什么", "计算", "证明",
+                  "已知", "求", "下列", "选择题", "填空题", "数学题", "物理题", "化学题",
+                  "找一道", "找几道")
+LEARNING_WORDS = ("我的错题", "我最近", "我掌握", "我的学习", "错题", "薄弱", "学习情况",
+                  "复习建议", "我做过", "我没有做对", "我的成绩", "做错", "掌握得", "个人学习",
+                  "复习什么", "需要复习", "没有做对", "学习计划")
+COMPOSITE_WORDS = ("并且", "同时", "结合", "以及", "还需要", "考查哪些", "复习什么")
+SUBJECT_WORDS = ("数学", "物理", "化学", "生物", "语文", "英语", "历史", "地理", "政治")
+DOMAIN_TERMS: dict[str, tuple[str, ...]] = {
+    "数学": ("函数", "数列", "抛物线", "椭圆", "双曲线", "导数", "几何", "方程", "不等式", "概率"),
+    "物理": ("电场", "磁场", "电磁感应", "牛顿", "电路", "电阻", "力学", "光学", "热学", "加速度"),
+    "化学": ("氧化", "还原", "离子", "胶体", "电解质", "元素", "化合物", "化学键", "反应", "溶液"),
+    "生物": ("细胞", "酶", "遗传", "基因", "光合", "呼吸", "生态", "蛋白质"),
+    "语文": ("文言", "阅读", "作文", "诗歌", "修辞", "病句"),
+    "英语": ("完形", "语法", "阅读", "写作", "单词", "时态"),
+    "历史": ("秦朝", "朝代", "革命", "战争", "改革开放", "历史"),
+    "地理": ("气候", "地形", "洋流", "地质", "人口", "城市"),
+    "政治": ("经济", "哲学", "政治", "法律", "文化"),
+}
+
+
+def _has(text: str, words: tuple[str, ...]) -> bool:
+    return any(w in text for w in words)
+
+
+def infer_subject(text: str, history: list[dict[str, Any]]) -> str | None:
+    for s in SUBJECT_WORDS:
+        if s in text:
+            return s
+    for s, terms in DOMAIN_TERMS.items():
+        if _has(text, terms):
+            return s
+    for item in reversed(history or []):
+        content = item.get("content")
+        if isinstance(content, str):
+            for s in SUBJECT_WORDS:
+                if s in content:
+                    return s
+    return None
+
+
+def route(query: str, history: list[dict[str, Any]] | None = None,
+          attachments: list[Any] | None = None) -> Route:
+    history = history or []
+    text = (query or "").strip()
+    subject = infer_subject(text, history)
+    lowered = text.lower()
+    attachment_text = ""
+    for a in attachments or []:
+        attachment_text += " " + str(getattr(a, "extracted_text", "") or "")
+        attachment_text += " " + str(getattr(a, "filename", "") or "")
+    all_text = text + " " + attachment_text
+
+    question = _has(all_text, QUESTION_WORDS) or bool(attachment_text.strip())
+    knowledge = _has(all_text, KNOWLEDGE_WORDS) and (
+        subject is not None or "知识点" in all_text or "知识体系" in all_text
+    )
+    learning = _has(all_text, LEARNING_WORDS)
+    composite = _has(all_text, COMPOSITE_WORDS) and (question or knowledge or learning)
+    # A continuation that refers to a prior question inherits question mode.
+    continuation = _has(text, ("刚才那道题", "这道题", "上一题", "这个方法能", "继续讲"))
+    if continuation and not question:
+        for item in reversed(history):
+            content = str(item.get("content") or "")
+            if item.get("role") == "user" and ("题" in content or _has(content, QUESTION_WORDS)):
+                question = True
+                break
+
+    if composite:
+        modules = []
+        if question:
+            modules.append("qcore_question")
+        if knowledge or question:
+            modules.append("unified_retrieval")
+        if learning:
+            modules.append("learning_record")
+        return Route("composite", modules, "multiple business needs", 0.85, subject)
+    if learning:
+        return Route("learning_query", ["learning_record"], "personal learning query", 0.95, subject)
+    if question:
+        return Route("question_solve",
+                     ["qcore_question", "unified_retrieval"],
+                     "question/solve request", 0.9, subject)
+    if knowledge:
+        return Route("knowledge_query", ["unified_retrieval"], "subject knowledge request", 0.85, subject)
+    if lowered in {"你好", "hi", "hello", "在吗", "谢谢", "好的"}:
+        return Route("general_chat", ["general_llm"], "greeting", 0.99, subject)
+    return Route("general_chat", ["general_llm"], "no business trigger", 0.7, subject)
+
+
+# -- module clients -------------------------------------------------------
+
+def _post(url: str, body: dict, timeout: int = 20) -> dict:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def _get(url: str, timeout: int = 15) -> dict:
+    req = urllib.request.Request(url, headers={"X-QCore-Teaching-Content": "true"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def _retrieval(query: str, subject: str | None, types: tuple[str, ...],
+               top_k: int = 5) -> ModuleResult:
+    try:
+        data = _post(RETRIEVAL_URL, {
+            "query": query,
+            "subject": subject,
+            "source_types": list(types),
+            "top_k": top_k,
+            "allow_auxiliary": False,
+        })
+        chunks = data.get("chunks") or []
+        sources = []
+        for c in chunks:
+            sources.append({
+                "type": c["source_type"],
+                "id": c["source_id"],
+                "revision": c.get("source_revision"),
+                "evidence_refs": c.get("evidence_refs"),
+                "eligible": c.get("eligible_for_generation"),
+                "metadata": c.get("metadata"),
+            })
+        return ModuleResult(
+            "unified_retrieval", "success" if chunks else "empty",
+            sources=sources, evidence=chunks,
+            warnings=[] if chunks else ["no retrieval hit"],
+        )
+    except Exception as exc:  # noqa: BLE001
+        return ModuleResult("unified_retrieval", "error", warnings=[f"retrieval unavailable: {exc}"])
+
+
+def _qcore(query: str, subject: str | None) -> ModuleResult:
+    # The derived index is used only to find a candidate id; the official
+    # Question/Answer payload is fetched from the Student API below.
+    try:
+        r = _retrieval(query, subject, ("qcore_question",), top_k=3)
+        if not r.evidence:
+            return ModuleResult("qcore_question", "not_found", warnings=["No published QCore match"],
+                                answer_mode="ai_generated")
+        best = r.evidence[0]
+        qid = best["source_id"]
+        detail = _get(f"{QCORE_URL}/student/questions/{qid}")
+        if not detail or detail.get("question_id") != qid:
+            return ModuleResult("qcore_question", "not_found", warnings=["QCore detail unavailable"],
+                                answer_mode="ai_generated")
+        return ModuleResult(
+            "qcore_question", "found",
+            sources=[{"type": "qcore_question", "id": qid,
+                      "revision": detail.get("revision_id"),
+                      "evidence_refs": [{"kind": "qcore_question", "question_id": qid}],
+                      "eligible": True, "metadata": {"subject": detail.get("subject")}}],
+            evidence=[{"content": json.dumps(detail, ensure_ascii=False),
+                       "source_type": "qcore_question", "source_id": qid,
+                       "source_revision": detail.get("revision_id")}],
+            metadata={"match_score": best.get("relevance_score")},
+        )
+    except Exception as exc:  # noqa: BLE001
+        return ModuleResult("qcore_question", "error", warnings=[f"QCore unavailable: {exc}"],
+                            answer_mode="ai_generated")
+
+
+def _learning_db_path() -> Path:
+    home = Path(os.environ.get("DEEPTUTOR_HOME", str(Path(__file__).resolve().parents[2])))
+    # tests and explicit env may point to a specific DB
+    explicit = os.environ.get("DEEPTUTOR_LEARNING_DB")
+    if explicit:
+        return Path(explicit)
+    return home / "data" / "user" / "chat_history.db"
+
+
+def learning_counts() -> dict[str, int]:
+    p = _learning_db_path()
+    if not p.is_file():
+        return {"attempts": 0, "evidence": 0, "errors": 0, "path_missing": 1}
+    c = sqlite3.connect(f"file:{p.as_posix()}?mode=ro", uri=True)
+    try:
+        tabs = {r[0] for r in c.execute("select name from sqlite_master where type='table'")}
+        def count(t: str) -> int:
+            return c.execute(f"select count(*) from {t}").fetchone()[0] if t in tabs else 0
+        return {
+            "attempts": count("qc_quiz_attempts") or count("assessment_attempts"),
+            "evidence": count("qc_learning_evidence"),
+            "errors": count("qc_error_records"),
+            "db": str(p),
+        }
+    finally:
+        c.close()
+
+
+def _learning(query: str) -> ModuleResult:
+    counts = learning_counts()
+    if not counts.get("attempts"):
+        return ModuleResult(
+            "learning_record", "empty",
+            sources=[], evidence=[],
+            warnings=["no learning records available"],
+            metadata=counts, answer_mode="no_personal_data",
+        )
+    # Read-only personal summary; this task deliberately does not expand the
+    # learning schema or write path.
+    p = _learning_db_path()
+    c = sqlite3.connect(f"file:{p.as_posix()}?mode=ro", uri=True)
+    try:
+        tabs = {r[0] for r in c.execute("select name from sqlite_master where type='table'")}
+        rows = []
+        if "qc_error_records" in tabs:
+            rows = c.execute("select * from qc_error_records limit 5").fetchall()
+        elif "practice_review_events" in tabs:
+            rows = c.execute("select * from practice_review_events limit 5").fetchall()
+        text = "个人学习记录摘要：" + json.dumps(counts, ensure_ascii=False) + "\n" + json.dumps(rows, ensure_ascii=False)
+    finally:
+        c.close()
+    return ModuleResult(
+        "learning_record", "success",
+        sources=[{"type": "learning_record", "id": "chat_history.db",
+                  "revision": None, "evidence_refs": [], "eligible": True,
+                  "metadata": counts}],
+        evidence=[{"content": text, "source_type": "learning_record",
+                   "source_id": "chat_history.db", "source_revision": None}],
+        metadata=counts,
+    )
+
+
+def _assemble(modules: list[ModuleResult]) -> tuple[str, list[dict[str, Any]], list[str]]:
+    lines: list[str] = []
+    sources: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    for m in modules:
+        warnings.extend(m.warnings)
+        for ev in m.evidence:
+            label = f"S{len(sources) + 1}"
+            src = next((s for s in m.sources if s.get("id") == ev.get("source_id")), None)
+            if not src:
+                continue
+            sources.append({**src, "label": label, "module": m.module})
+            content = str(ev.get("content") or "")
+            lines.append(
+                f"[{label}] source_type={src['type']} id={src['id']} "
+                f"revision={src.get('revision')}\n{content[:3000]}"
+            )
+    return "\n\n".join(lines), sources, warnings
+
+
+def run(session_id: str, user_message: str,
+        conversation_history: list[dict[str, Any]] | None = None,
+        attachments: list[Any] | None = None,
+        metadata: dict[str, Any] | None = None) -> Orchestration:
+    r = route(user_message, conversation_history or [], attachments or [])
+    modules: list[ModuleResult] = []
+    if "qcore_question" in r.modules:
+        modules.append(_qcore(user_message, r.subject))
+    if "unified_retrieval" in r.modules:
+        types = ("knowledge_node", "teaching_material")
+        if r.intent in ("question_solve", "composite"):
+            types = ("knowledge_node", "teaching_material", "qcore_question")
+        modules.append(_retrieval(user_message, r.subject, types, top_k=5))
+    if "learning_record" in r.modules:
+        modules.append(_learning(user_message))
+    if not modules:
+        modules.append(ModuleResult("general_llm", "success"))
+    context, sources, warnings = _assemble(modules)
+    answer_mode = "grounded" if sources else "ai_generated"
+    if any(m.answer_mode == "ai_generated" for m in modules) and not sources:
+        answer_mode = "ai_generated"
+    active = _update_context(session_id, r, sources, metadata or {})
+    return Orchestration(r, modules, context, sources, answer_mode, warnings, active)
+
+
+_ACTIVE: dict[str, dict[str, Any]] = {}
+
+
+def _update_context(session_id: str, r: Route, sources: list[dict[str, Any]],
+                    metadata: dict[str, Any]) -> dict[str, Any]:
+    state = _ACTIVE.setdefault(session_id or "default", {})
+    if r.subject:
+        state["active_subject"] = r.subject
+    if r.intent in ("question_solve", "composite"):
+        q = next((s for s in sources if s["type"] == "qcore_question"), None)
+        if q:
+            state["active_question"] = q
+    if r.intent in ("knowledge_query", "question_solve", "composite"):
+        k = next((s for s in sources if s["type"] in ("knowledge_node", "teaching_material")), None)
+        if k:
+            state["active_knowledge_topic"] = k
+    state["recent_intent"] = r.intent
+    state["referenced_sources"] = sources[:10]
+    if metadata.get("pending_task"):
+        state["pending_task"] = metadata["pending_task"]
+    return dict(state)
+
+
+def inject_evidence_text(result: Orchestration) -> str:
+    if not result.sources:
+        return ""
+    header = (
+        "\n\n=== SYSTEM RETRIEVAL EVIDENCE (P4.1) ===\n"
+        "Use these sources only as evidence. Cite [S#] for every factual claim. "
+        "Do not state that evidence is absent when it is present below. "
+        "Label AI-generated teaching as AI Generated, not as QCore or textbook fact. "
+        "Do not introduce a persona preamble.\n"
+    )
+    return header + result.evidence_context
+
+
+def format_sources(sources: list[dict[str, Any]]) -> str:
+    if not sources:
+        return ""
+    lines = ["\n\n---\n来源："]
+    for s in sources:
+        t = s["type"]
+        if t == "qcore_question":
+            lines.append(f"[{s['label']}] QCore 题目 {s['id']} revision={s.get('revision')}")
+        elif t == "teaching_material":
+            meta = s.get("metadata") or {}
+            lines.append(f"[{s['label']}] 教辅 unit {s['id']} PDF页 {meta.get('pdf_page_start')}")
+        elif t == "knowledge_node":
+            meta = s.get("metadata") or {}
+            lines.append(f"[{s['label']}] 知识节点 {meta.get('canonical_name') or s['id']} ({s['id']})")
+        elif t == "learning_record":
+            lines.append(f"[{s['label']}] 个人学习记录（本地只读）")
+    return "\n".join(lines)
