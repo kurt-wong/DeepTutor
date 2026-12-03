@@ -178,6 +178,20 @@ def answer(query: str, subject: str | None = None, intent: str | None = None,
         if retry.strip():
             text = retry
     text = _strip_persona(text)
+    provenance = "grounded"
+    # g3 provenance guard: an example/exercise that the model says it organized
+    # or constructed is not a verbatim textbook example, even when its source
+    # material was retrieved.  Label that section explicitly instead of
+    # pretending it is original teaching-material content.
+    if intent == "example_learning" and re.search(
+        r"(整理而成|自行构造|自行编写|我为你整理|重新组织|改写)", text
+    ):
+        provenance = "ai_generated_example"
+        text = (
+            "> 内容性质：AI Generated（基于检索来源整理/改写的示例，"
+            "不是教辅原文例题；下方来源仅指向参考材料）\n\n"
+            + text
+        )
     # Source display is part of the response contract; append only a footer
     # built from real returned source identities.
     if sources:
@@ -189,6 +203,7 @@ def answer(query: str, subject: str | None = None, intent: str | None = None,
         "answer": text,
         "sources": sources,
         "retrieved_chunks": response.get("chunks"),
+        "provenance": provenance,
         "guard_notes": guard_notes,
         "model": model,
     }
