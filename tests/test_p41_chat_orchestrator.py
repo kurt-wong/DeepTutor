@@ -145,8 +145,12 @@ def test_chat_capability_injects_orchestrated_evidence(monkeypatch):
     monkeypatch.setattr(cap, "AgenticChatPipeline", StubPipeline)
     monkeypatch.setattr(co, "run", lambda *a, **k: fake)
     monkeypatch.setenv("DEEPTUTOR_P41_ORCHESTRATOR", "1")
+    class StubStream:
+        async def content(self, *a, **k):
+            pass
+
     asyncio.run(cap.ChatCapability().run(UnifiedContext(session_id="s", user_message="什么是氧化还原反应"),
-                                         object()))
+                                         StubStream()))
     assert "SYSTEM RETRIEVAL EVIDENCE" in seen["evidence"]
     assert seen["orchestration"]["intent"] == "knowledge_query"
 
