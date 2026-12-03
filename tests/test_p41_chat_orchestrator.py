@@ -173,3 +173,18 @@ def test_chat_capability_flag_off_keeps_original_path(monkeypatch):
     monkeypatch.setenv("DEEPTUTOR_P41_ORCHESTRATOR", "0")
     asyncio.run(cap.ChatCapability().run(UnifiedContext(session_id="s", user_message="你好"), object()))
     assert seen["evidence"] is None
+
+
+def test_evidence_assembly_deduplicates_same_source():
+    def mod(module_name):
+        return co.ModuleResult(
+            module_name, "success",
+            sources=[{"type": "qcore_question", "id": "q1", "revision": "r1",
+                      "evidence_refs": [], "eligible": True}],
+            evidence=[{"content": "same", "source_type": "qcore_question",
+                       "source_id": "q1", "source_revision": "r1"}],
+        )
+    context, sources, _ = co._assemble([mod("qcore_question"), mod("unified_retrieval")])
+    assert len(sources) == 1
+    assert sources[0]["label"] == "S1"
+    assert context.count("source_type=qcore_question") == 1

@@ -298,13 +298,18 @@ def _assemble(modules: list[ModuleResult]) -> tuple[str, list[dict[str, Any]], l
     lines: list[str] = []
     sources: list[dict[str, Any]] = []
     warnings: list[str] = []
+    seen: set[tuple[str, str]] = set()
     for m in modules:
         warnings.extend(m.warnings)
         for ev in m.evidence:
-            label = f"S{len(sources) + 1}"
             src = next((s for s in m.sources if s.get("id") == ev.get("source_id")), None)
             if not src:
                 continue
+            key = (str(src.get("type")), str(src.get("id")))
+            if key in seen:
+                continue
+            seen.add(key)
+            label = f"S{len(sources) + 1}"
             sources.append({**src, "label": label, "module": m.module})
             content = str(ev.get("content") or "")
             lines.append(
