@@ -43,6 +43,17 @@ class ChatCapability(TurnCapability):
                 evidence = chat_orchestrator.inject_evidence_text(result)
                 if evidence:
                     context.metadata["p41_evidence"] = evidence
+                elif any(m in result.route.modules for m in ("unified_retrieval", "qcore_question")):
+                    # A material/teaching request that produced no trusted source
+                    # must abstain rather than present generic content as textbook.
+                    context.metadata["p41_no_evidence"] = (
+                        "\n\n=== NO TRUSTED EVIDENCE (P4.1) ===\n"
+                        "No trusted Learning Material or QCore evidence was found for this request. "
+                        "State explicitly that no reliable material evidence was found. "
+                        "Do not present textbook/教辅 conclusions, do not invent citations or page numbers. "
+                        "If you add general background, label it clearly as AI-generated general knowledge, "
+                        "not as material-sourced evidence, and keep it brief.\n"
+                    )
                 context.metadata["p41_source_footer"] = chat_orchestrator.format_sources(result.sources)
                 context.metadata["p41_sources"] = result.sources
                 context.capability_output.event_metadata["p41_sources"] = result.sources
