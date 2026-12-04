@@ -51,10 +51,11 @@ def _source_label(hit: dict, index: int) -> str:
     if kind == "qcore_question":
         return f"[S{index}] QCore 题目 {hit['source_id']} revision={hit.get('source_revision')}"
     if kind == "teaching_material":
-        pages = hit.get("metadata") or {}
+        meta = hit.get("metadata") or {}
         return (
-            f"[S{index}] 教辅 {hit.get('source_revision') or ''} "
-            f"unit={hit['source_id']} PDF页={pages.get('pdf_page_start')}"
+            f"[S{index}] 教辅《{meta.get('material_title') or hit.get('source_revision') or ''}》"
+            f" 章节={meta.get('chapter') or ''} unit={hit['source_id']} "
+            f"PDF页={meta.get('pdf_page_start')}"
         )
     return (
         f"[S{index}] 知识节点 {hit['source_id']} "
@@ -94,7 +95,9 @@ def _source_footer(sources: list[dict]) -> str:
         elif t == "teaching_material":
             m = s.get("metadata") or {}
             rows.append(
-                f"[{s['label']}] 教辅 unit={s['source_id']} PDF页={m.get('pdf_page_start')}"
+                f"[{s['label']}] 教辅《{m.get('material_title') or s.get('source_revision') or ''}》"
+                f" 章节={m.get('chapter') or ''} unit={s['source_id']} "
+                f"PDF页={m.get('pdf_page_start')}"
             )
         elif t == "knowledge_node":
             m = s.get("metadata") or {}
@@ -147,7 +150,11 @@ def _ollama(messages: list[dict], model: str) -> str:
 def answer(query: str, subject: str | None = None, intent: str | None = None,
            top_k: int = 8, model: str = DEFAULT_MODEL,
            allow_auxiliary: bool = False) -> dict:
-    source_types = ["teaching_material"] if intent == "source_lookup" else None
+    source_types = (
+        ["teaching_material"]
+        if intent in ("source_lookup", "example_learning")
+        else None
+    )
     response = retrieve(query, subject, intent, top_k, allow_auxiliary, source_types=source_types)
     context, sources = build_context(response)
     system = (

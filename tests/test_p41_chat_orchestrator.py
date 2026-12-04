@@ -43,6 +43,7 @@ CASES = [
     ("找几道相关题目，同时解释知识点", "composite"),
     ("这道题考查什么知识点，我需要复习什么", "composite"),
     ("继续讲这个知识点", "knowledge_query"),
+    ("同素异形体是什么？", "knowledge_query"),
 ]
 
 

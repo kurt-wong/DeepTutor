@@ -74,7 +74,8 @@ SUBJECT_WORDS = ("数学", "物理", "化学", "生物", "语文", "英语", "�
 DOMAIN_TERMS: dict[str, tuple[str, ...]] = {
     "数学": ("函数", "数列", "抛物线", "椭圆", "双曲线", "导数", "几何", "方程", "不等式", "概率"),
     "物理": ("电场", "磁场", "电磁感应", "牛顿", "电路", "电阻", "力学", "光学", "热学", "加速度"),
-    "化学": ("氧化", "还原", "离子", "胶体", "电解质", "元素", "化合物", "化学键", "反应", "溶液"),
+    "化学": ("氧化", "还原", "离子", "胶体", "电解质", "元素", "化合物", "化学键", "反应", "溶液",
+             "同素异形体", "分散系", "物质分类", "氧化物", "离子反应", "离子方程式"),
     "生物": ("细胞", "酶", "遗传", "基因", "光合", "呼吸", "生态", "蛋白质"),
     "语文": ("文言", "阅读", "作文", "诗歌", "修辞", "病句"),
     "英语": ("完形", "语法", "阅读", "写作", "单词", "时态"),
@@ -390,7 +391,11 @@ def format_sources(sources: list[dict[str, Any]]) -> str:
             lines.append(f"[{s['label']}] QCore 题目 {s['id']} revision={s.get('revision')}")
         elif t == "teaching_material":
             meta = s.get("metadata") or {}
-            lines.append(f"[{s['label']}] 教辅 unit {s['id']} PDF页 {meta.get('pdf_page_start')}")
+            lines.append(
+                f"[{s['label']}] 教辅《{meta.get('material_title') or s.get('revision') or ''}》"
+                f" 章节={meta.get('chapter') or ''} unit {s['id']} "
+                f"PDF页 {meta.get('pdf_page_start')}"
+            )
         elif t == "knowledge_node":
             meta = s.get("metadata") or {}
             lines.append(f"[{s['label']}] 知识节点 {meta.get('canonical_name') or s['id']} ({s['id']})")
