@@ -22,6 +22,11 @@ class OllamaEmbeddingAdapter(BaseEmbeddingAdapter):
         "snowflake-arctic-embed": 1024,
     }
 
+    @staticmethod
+    def _is_loopback(url: str) -> bool:
+        host = (urlparse(str(url or "")).hostname or "").lower()
+        return host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".localhost")
+
     def _should_send_dimensions(self) -> bool:
         # Ollama models historically ignore the param, so default to NOT
         # sending unless the user explicitly opts in.
@@ -61,7 +66,11 @@ class OllamaEmbeddingAdapter(BaseEmbeddingAdapter):
 
         try:
             async with httpx.AsyncClient(
-                timeout=self.request_timeout, verify=not disable_ssl_verify_enabled()
+                timeout=self.request_timeout,
+                verify=not disable_ssl_verify_enabled(),
+                # A system proxy can intercept 127.0.0.1 and return 502 for the
+                # local Ollama endpoint. Never route loopback traffic through it.
+                trust_env=not self._is_loopback(self.base_url),
             ) as client:
                 response = await client.post(
                     url,
