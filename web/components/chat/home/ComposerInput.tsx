@@ -18,6 +18,7 @@ import ChatSpaceMenu, {
   type ChatSpaceSelectionCounts,
 } from "@/components/chat/space/ChatSpaceMenu";
 import { agentGlyph } from "@/components/agents/agent-icons";
+import { readStoredChatResponseTimeout } from "@/context/app-shell-storage";
 import { shouldSubmitOnEnter } from "@/lib/composer-keyboard";
 import { useAutoSizedTextarea } from "@/lib/use-auto-sized-textarea";
 import { useImeComposing } from "@/lib/use-ime-composing";
@@ -574,6 +575,20 @@ export const ComposerInput = memo(
     // instead, while "→ Tab to complete" stays pinned and fully visible.
     const showHintOverlay = Boolean(placeholderCompletion) && !input.trim();
 
+    // P3: make slow/timeout waits visible. This is a status notice only; it
+    // never marks a turn complete or discards partial content. The existing
+    // idle watchdog keeps trying to re-subscribe in the background.
+    const [waitSeconds, setWaitSeconds] = useState(0);
+    useEffect(() => {
+      if (!isStreaming) {
+        setWaitSeconds(0);
+        return;
+      }
+      const timer = setInterval(() => setWaitSeconds((s) => s + 1), 1000);
+      return () => clearInterval(timer);
+    }, [isStreaming]);
+    const waitLimit = readStoredChatResponseTimeout();
+
     return (
       <div className="px-4 pt-3.5 pb-2">
         {showAtPopup && agentMentionMode && (
@@ -739,6 +754,17 @@ export const ComposerInput = memo(
                 })}
               </div>
             </div>
+          </div>
+        )}
+        {isStreaming && waitSeconds >= 15 && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="px-1 pb-2 text-[12px] text-[var(--muted-foreground)]"
+          >
+            {waitSeconds >= waitLimit
+              ? `等待已超过 ${waitLimit} 秒，仍在尝试恢复；可停止后重试。`
+              : `模型响应较慢，已等待 ${waitSeconds} 秒…`}
           </div>
         )}
         <div className="relative">
