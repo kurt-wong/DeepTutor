@@ -81,3 +81,16 @@ class ChatCapability(TurnCapability):
                 stage="responding",
                 metadata={"p41_source_footer": True},
             )
+        elif "p41_sources" in context.metadata:
+            # No trusted material evidence: make the AI-generated boundary
+            # explicit instead of relying on the absence of a source footer.
+            current = str(context.capability_output.agent_output or "")
+            if "AI 生成" not in current and "非教材原文" not in current:
+                note = "\n\n> AI 生成内容，非教材原文。"
+                context.capability_output.agent_output = f"{current}{note}"
+                await stream.content(
+                    note,
+                    source="chat",
+                    stage="responding",
+                    metadata={"p41_ai_label": True},
+                )
