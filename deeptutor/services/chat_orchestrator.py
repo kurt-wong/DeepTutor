@@ -390,7 +390,7 @@ def _coverage(query: str, text: str) -> float:
 
 
 GENERIC_PHRASES = {"基本内容", "主要内容", "是什么", "什么是", "如何判断", "怎么理解",
-                   "我国人民", "有哪些"}
+                   "我国人民", "有哪些", "会制度"}
 
 
 def _topic_phrases(query: str, n: int = 4) -> list[str]:
@@ -400,6 +400,8 @@ def _topic_phrases(query: str, n: int = 4) -> list[str]:
         for i in range(len(run) - n + 1):
             g = run[i:i + n]
             if g in GENERIC_PHRASES:
+                continue
+            if "的" in g:
                 continue
             if any(w in g for w in ("什么", "基本", "内容", "如何", "怎么", "哪些", "我国")):
                 continue
@@ -424,7 +426,7 @@ def _split_evidence(query: str, modules: list[ModuleResult], sources: list[dict[
 
     Support: a teaching/knowledge hit that contains a topic phrase from the
     current question: a 5-gram with coverage >= 0.30, or a 4-gram with
-    coverage >= 0.50, or coverage >= 0.70.
+    coverage >= 0.35, or coverage >= 0.70.
     Expansion: same-subject hits with some lexical overlap but no such support.
     Other source types (QCore/learning record) always count as support.
     """
@@ -442,7 +444,7 @@ def _split_evidence(query: str, modules: list[ModuleResult], sources: list[dict[
             continue
         cov = _coverage(query, text)
         if ((_has_long_phrase(query, text) and cov >= 0.30)
-                or (_has_topic_phrase(query, text) and cov >= 0.50)
+                or (_has_topic_phrase(query, text) and cov >= 0.35)
                 or cov >= 0.70):
             support.append(s)
         elif cov >= 0.12:
