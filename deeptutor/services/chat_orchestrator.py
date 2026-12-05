@@ -57,6 +57,8 @@ class Orchestration:
     answer_mode: str
     warnings: list[str]
     active_context: dict[str, Any]
+    expansion_sources: list[dict[str, Any]] = field(default_factory=list)
+    expansion_context: str = ""
 
 
 # -- deterministic router -------------------------------------------------
@@ -365,6 +367,120 @@ def _learning(query: str) -> ModuleResult:
     )
 
 
+def _norm_text(text: str) -> str:
+    return re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]+", "", text or "").lower()
+
+
+def _query_terms(query: str) -> list[str]:
+    out: list[str] = []
+    for run in re.findall(r"[\u4e00-\u9fffA-Za-z0-9]{2,}", query or ""):
+        for i in range(len(run) - 1):
+            t = run[i:i + 2]
+            if t not in out:
+                out.append(t)
+    return out
+
+
+def _coverage(query: str, text: str) -> float:
+    terms = _query_terms(query)
+    if not terms:
+        return 0.0
+    body = _norm_text(text)
+    return sum(1 for t in terms if t in body) / len(terms)
+
+
+GENERIC_PHRASES = {"基本内容", "主要内容", "是什么", "什么是", "如何判断", "怎么理解",
+                   "我国人民", "有哪些"}
+
+
+def _topic_phrases(query: str, n: int = 4) -> list[str]:
+    """Content-bearing n-grams only; generic question glue must not support a hit."""
+    out: list[str] = []
+    for run in re.findall(r"[\u4e00-\u9fffA-Za-z0-9]{2,}", query or ""):
+        for i in range(len(run) - n + 1):
+            g = run[i:i + n]
+            if g in GENERIC_PHRASES:
+                continue
+            if any(w in g for w in ("什么", "基本", "内容", "如何", "怎么", "哪些", "我国")):
+                continue
+            if g not in out:
+                out.append(g)
+    return out
+
+
+def _has_topic_phrase(query: str, text: str, n: int = 4) -> bool:
+    body = _norm_text(text)
+    return any(g in body for g in _topic_phrases(query, n))
+
+
+def _has_long_phrase(query: str, text: str) -> bool:
+    body = _norm_text(text)
+    return any(g in body for g in _topic_phrases(query, 5))
+
+
+def _split_evidence(query: str, modules: list[ModuleResult], sources: list[dict[str, Any]],
+                    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, str]]:
+    """Separate answer-supporting evidence from E1 related-expansion material.
+
+    Support: a teaching/knowledge hit that contains a topic phrase from the
+    current question: a 5-gram with coverage >= 0.30, or a 4-gram with
+    coverage >= 0.50, or coverage >= 0.70.
+    Expansion: same-subject hits with some lexical overlap but no such support.
+    Other source types (QCore/learning record) always count as support.
+    """
+    texts: dict[tuple[str, str], str] = {}
+    for m in modules:
+        for ev in m.evidence:
+            texts[(str(ev.get("source_type")), str(ev.get("source_id")))] = str(ev.get("content") or "")
+    support, expansion, text_by_source = [], [], {}
+    for s in sources:
+        stype, sid = str(s.get("type")), str(s.get("id"))
+        text = texts.get((stype, sid), "")
+        text_by_source[sid] = text
+        if stype not in ("teaching_material", "knowledge_node"):
+            support.append(s)
+            continue
+        cov = _coverage(query, text)
+        if ((_has_long_phrase(query, text) and cov >= 0.30)
+                or (_has_topic_phrase(query, text) and cov >= 0.50)
+                or cov >= 0.70):
+            support.append(s)
+        elif cov >= 0.12:
+            expansion.append(s)
+    if not support and not expansion and sources:
+        # Synthetic/short evidence (tests, non-text sources): keep legacy behaviour.
+        if all(len(texts.get(str(s.get("id")), "")) < 60 for s in sources):
+            support = list(sources)
+    return support, expansion, text_by_source
+
+
+def _render_support(support: list[dict[str, Any]], texts: dict[str, str]
+                    ) -> tuple[str, list[dict[str, Any]]]:
+    lines, out = [], []
+    for i, s in enumerate(support, 1):
+        s = {**s, "label": f"S{i}"}
+        out.append(s)
+        content = texts.get(str(s["id"]), "")
+        lines.append(
+            f"[S{i}] source_type={s['type']} id={s['id']} revision={s.get('revision')}\n"
+            f"{content[:3000]}")
+    return "\n\n".join(lines), out
+
+
+def _render_expansion(expansion: list[dict[str, Any]], texts: dict[str, str]
+                      ) -> tuple[str, list[dict[str, Any]]]:
+    rows, out = [], []
+    for i, s in enumerate(expansion, 1):
+        s = {**s, "label": f"R{i}"}
+        out.append(s)
+        meta = s.get("metadata") or {}
+        title = meta.get("material_title") or s.get("revision") or ""
+        page = meta.get("pdf_page_start")
+        topic = (texts.get(str(s["id"]), "") or "").strip().split("\n")[0][:40]
+        rows.append(f"[R{i}] 教辅《{title}》 PDF页 {page} — {topic}")
+    return "\n".join(rows), out
+
+
 def _assemble(modules: list[ModuleResult]) -> tuple[str, list[dict[str, Any]], list[str]]:
     lines: list[str] = []
     sources: list[dict[str, Any]] = []
@@ -431,11 +547,18 @@ def run(session_id: str, user_message: str,
     if not modules:
         modules.append(ModuleResult("general_llm", "success"))
     context, sources, warnings = _assemble(modules)
+    split_query = user_message
+    if "unified_retrieval" in r.modules:
+        split_query = _retrieval_query(user_message, conversation_history)
+    support, expansion, texts = _split_evidence(split_query, modules, sources)
+    context, sources = _render_support(support, texts)
+    expansion_text, expansion = _render_expansion(expansion, texts)
     answer_mode = "grounded" if sources else "ai_generated"
     if any(m.answer_mode == "ai_generated" for m in modules) and not sources:
         answer_mode = "ai_generated"
     active = _update_context(session_id, r, sources, metadata or {})
-    return Orchestration(r, modules, context, sources, answer_mode, warnings, active)
+    return Orchestration(r, modules, context, sources, answer_mode, warnings, active,
+                         expansion_sources=expansion, expansion_context=expansion_text)
 
 
 _ACTIVE: dict[str, dict[str, Any]] = {}

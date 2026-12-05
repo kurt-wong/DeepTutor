@@ -56,6 +56,8 @@ class ChatCapability(TurnCapability):
                     )
                 context.metadata["p41_source_footer"] = chat_orchestrator.format_sources(result.sources)
                 context.metadata["p41_sources"] = result.sources
+                context.metadata["p41_expansion"] = result.expansion_context
+                context.metadata["p41_expansion_sources"] = result.expansion_sources
                 context.capability_output.event_metadata["p41_sources"] = result.sources
                 context.capability_output.event_metadata["p41_intent"] = result.route.intent
             except Exception as exc:  # noqa: BLE001 - never break the original chat
@@ -94,3 +96,20 @@ class ChatCapability(TurnCapability):
                     stage="responding",
                     metadata={"p41_ai_label": True},
                 )
+
+
+        expansion = context.metadata.get("p41_expansion")
+        if isinstance(expansion, str) and expansion.strip():
+            block = (
+                "\n\n---\n相关拓展（非答案依据，仅供延伸学习）：\n"
+                + expansion
+                + "\n> 以上为相关拓展材料，不作为当前问题的答案依据。"
+            )
+            current = str(context.capability_output.agent_output or "")
+            context.capability_output.agent_output = f"{current}{block}"
+            await stream.content(
+                block,
+                source="chat",
+                stage="responding",
+                metadata={"p41_expansion": True},
+            )
