@@ -84,39 +84,92 @@ DOMAIN_TERMS: dict[str, tuple[str, ...]] = {
     "生物": ("细胞", "酶", "遗传", "基因", "光合", "呼吸", "生态", "蛋白质",
              "伴性", "遗传病", "染色体", "性别决定", "减数分裂"),
     "语文": ("文言", "阅读", "作文", "诗歌", "修辞", "病句"),
-    "英语": ("完形", "语法", "阅读", "写作", "单词", "时态"),
+    "英语": ("完形", "语法", "阅读", "写作", "单词", "时态", "语态",
+             "从句", "定语从句", "名词性从句", "状语从句", "宾语从句", "表语从句",
+             "非谓语", "非谓语动词", "虚拟语气", "主谓一致", "被动语态",
+             "现在完成时", "一般过去时", "一般现在时", "将来时", "情态动词",
+             "介词", "冠词", "倒装", "强调句", "短语", "搭配",
+             "阅读理解", "完形填空",
+             "grammar", "tense", "clause", "relative clause", "subjunctive",
+             "passive voice", "preposition", "vocabulary", "non-finite"),
     "历史": ("秦朝", "朝代", "革命", "战争", "改革开放", "历史"),
     "地理": ("气候", "地形", "洋流", "地质", "人口", "城市",
              "等高线", "比例尺", "剖面图", "经纬网", "等值线"),
-    "政治": ("经济", "哲学", "政治", "法律", "文化"),
+    "政治": ("经济", "哲学", "政治", "法律", "文化", "人民代表大会",
+             "新民主主义", "中国特色社会主义", "民主", "法治", "依法治国",
+             "国家机构", "民族区域自治", "基层群众自治", "中国共产党"),
 }
+
+# Only a genuinely referential follow-up may inherit the previous turn's
+# subject.  A question that stands on its own (even in the same session) must
+# re-establish its own subject instead of borrowing the last one.
+REFERENTIAL_MARKERS = ("这个", "这道", "该", "它", "上述", "刚才", "上一题",
+                       "上面", "此", "这一步", "第二步", "该方法", "这种方法")
+
 
 
 def _has(text: str, words: tuple[str, ...]) -> bool:
     return any(w in text for w in words)
 
 
-def infer_subject(text: str, history: list[dict[str, Any]]) -> str | None:
+def _is_referential(text: str) -> bool:
+    return any(marker in text for marker in REFERENTIAL_MARKERS)
+
+
+def _infer_subject_detail(text: str, history: list[dict[str, Any]]) -> tuple[str | None, bool]:
+    """Return (subject, from_domain_term).
+
+    ``from_domain_term`` is True when the current question itself names a
+    subject-specific concept (函数/定语从句/人民代表大会…).  That is strong
+    evidence the turn is a knowledge request even without a "是什么" cue.
+    """
+    scores: dict[str, int] = {}
+    from_domain = False
+    lowered = text.lower()
     for s in SUBJECT_WORDS:
         if s in text:
-            return s
+            scores[s] = scores.get(s, 0) + 10
     for s, terms in DOMAIN_TERMS.items():
-        if _has(text, terms):
-            return s
+        for term in terms:
+            if term in text or (term.isascii() and term in lowered):
+                scores[s] = scores.get(s, 0) + len(term)
+                from_domain = True
+    if scores:
+        return max(scores, key=lambda s: (scores[s], -len(s))), from_domain
+    if not _is_referential(text):
+        return None, False
     for item in reversed(history or []):
+        if item.get("role") != "user":
+            continue
         content = item.get("content")
-        if isinstance(content, str):
-            for s in SUBJECT_WORDS:
-                if s in content:
-                    return s
-    return None
+        if not isinstance(content, str):
+            continue
+        for s in SUBJECT_WORDS:
+            if s in content:
+                return s, True
+        for s, terms in DOMAIN_TERMS.items():
+            if _has(content, terms):
+                return s, True
+    return None, False
+
+
+def infer_subject(text: str, history: list[dict[str, Any]]) -> str | None:
+    """Current-question subject first; history only for a real follow-up.
+
+    The previous implementation fell back to the last subject word found
+    anywhere in the history.  That made "历史 then 政治" questions inherit
+    ``历史`` and retrieve history sources for a politics question.  The
+    fallback is now gated on an explicit referential marker and reads only the
+    most recent *user* turn.
+    """
+    return _infer_subject_detail(text, history)[0]
 
 
 def route(query: str, history: list[dict[str, Any]] | None = None,
           attachments: list[Any] | None = None) -> Route:
     history = history or []
     text = (query or "").strip()
-    subject = infer_subject(text, history)
+    subject, from_domain = _infer_subject_detail(text, history)
     lowered = text.lower()
     attachment_text = ""
     for a in attachments or []:
@@ -125,7 +178,17 @@ def route(query: str, history: list[dict[str, Any]] | None = None,
     all_text = text + " " + attachment_text
 
     question = _has(all_text, QUESTION_WORDS) or bool(attachment_text.strip())
-    knowledge = _has(all_text, KNOWLEDGE_WORDS) and (
+    # A subject-specific concept named by the current question is itself a
+    # knowledge request (e.g. "三角函数诱导公式"); a bare subject word alone
+    # ("我喜欢物理") is not.  A referential follow-up that resolves to a subject
+    # is a knowledge request as well, so it keeps the prior topic without
+    # borrowing the prior *sources*.
+    referential = _is_referential(text)
+    knowledge = (
+        _has(all_text, KNOWLEDGE_WORDS)
+        or from_domain
+        or (referential and subject is not None)
+    ) and (
         subject is not None or "知识点" in all_text or "知识体系" in all_text
     )
     learning = _has(all_text, LEARNING_WORDS)
@@ -327,6 +390,28 @@ def _assemble(modules: list[ModuleResult]) -> tuple[str, list[dict[str, Any]], l
     return "\n\n".join(lines), sources, warnings
 
 
+def _retrieval_query(user_message: str,
+                     conversation_history: list[dict[str, Any]] | None) -> str:
+    """Expand only a referential follow-up with the prior user question.
+
+    A follow-up such as "这个事件有什么影响" carries no searchable terms of its
+    own.  The previous *user* question supplies the referent, so the retrieval
+    query becomes "这个事件有什么影响 辛亥革命的历史背景和影响".  This never
+    reuses previous sources: the current turn still performs its own retrieval,
+    under the current turn's resolved subject.
+    """
+    if not _is_referential(user_message):
+        return user_message
+    for item in reversed(conversation_history or []):
+        if item.get("role") != "user":
+            continue
+        prior = str(item.get("content") or "").strip()
+        if prior and prior != user_message:
+            return f"{user_message} {prior}"
+        break
+    return user_message
+
+
 def run(session_id: str, user_message: str,
         conversation_history: list[dict[str, Any]] | None = None,
         attachments: list[Any] | None = None,
@@ -339,7 +424,8 @@ def run(session_id: str, user_message: str,
         types = ("knowledge_node", "teaching_material")
         if r.intent in ("question_solve", "composite"):
             types = ("knowledge_node", "teaching_material", "qcore_question")
-        modules.append(_retrieval(user_message, r.subject, types, top_k=5))
+        query = _retrieval_query(user_message, conversation_history)
+        modules.append(_retrieval(query, r.subject, types, top_k=5))
     if "learning_record" in r.modules:
         modules.append(_learning(user_message))
     if not modules:
