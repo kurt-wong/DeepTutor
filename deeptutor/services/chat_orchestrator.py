@@ -83,8 +83,12 @@ DOMAIN_TERMS: dict[str, tuple[str, ...]] = {
     "化学": ("氧化", "还原", "离子", "胶体", "电解质", "元素", "化合物", "化学键", "反应", "溶液",
              "同素异形体", "分散系", "物质分类", "氧化物", "离子反应", "离子方程式",
              "原电池", "电解", "电极", "腐蚀", "燃料电池", "离子交换膜"),
-    "生物": ("细胞", "酶", "遗传", "基因", "光合", "呼吸", "生态", "蛋白质",
-             "伴性", "遗传病", "染色体", "性别决定", "减数分裂"),
+    "生物": ("细胞", "酶", "遗传", "基因", "光合", "光合作用", "光反应", "暗反应",
+             "细胞呼吸", "呼吸", "生态", "生态系统", "蛋白质", "蛋白质合成", "伴性",
+             "伴性遗传", "遗传病", "染色体", "染色体变异", "性别决定", "减数分裂",
+             "有丝分裂", "细胞膜", "细胞核", "细胞器", "线粒体", "叶绿体", "基因表达",
+             "基因突变", "免疫", "免疫调节", "神经调节", "体液调节", "内环境", "稳态",
+             "种群", "群落", "能量流动", "物质循环", "ATP", "DNA", "RNA", "转录"),
     "语文": ("文言", "阅读", "作文", "诗歌", "修辞", "病句"),
     "英语": ("完形", "语法", "阅读", "写作", "单词", "时态", "语态",
              "从句", "定语从句", "名词性从句", "状语从句", "宾语从句", "表语从句",
@@ -126,18 +130,23 @@ def _infer_subject_detail(text: str, history: list[dict[str, Any]]) -> tuple[str
     evidence the turn is a knowledge request even without a "是什么" cue.
     """
     scores: dict[str, int] = {}
+    best_len: dict[str, int] = {}
     from_domain = False
     lowered = text.lower()
     for s in SUBJECT_WORDS:
         if s in text:
             scores[s] = scores.get(s, 0) + 10
+            best_len[s] = max(best_len.get(s, 0), len(s))
     for s, terms in DOMAIN_TERMS.items():
         for term in terms:
             if term in text or (term.isascii() and term in lowered):
                 scores[s] = scores.get(s, 0) + len(term)
+                best_len[s] = max(best_len.get(s, 0), len(term))
                 from_domain = True
     if scores:
-        return max(scores, key=lambda s: (scores[s], -len(s))), from_domain
+        # Longer, more specific domain terms win ties: "光合作用"(4) beats
+        # the generic 化学 term "反应"(2) in a biology question.
+        return max(scores, key=lambda s: (scores[s], best_len.get(s, 0), -len(s))), from_domain
     if not _is_referential(text):
         return None, False
     for item in reversed(history or []):
