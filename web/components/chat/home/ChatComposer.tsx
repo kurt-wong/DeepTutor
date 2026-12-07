@@ -1477,6 +1477,7 @@ export default memo(function ChatComposer({
             type="file"
             multiple
             accept={ATTACHMENT_ACCEPT}
+            capture="environment"
             onChange={handleFileInputChange}
             className="hidden"
             aria-hidden="true"

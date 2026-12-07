@@ -870,3 +870,36 @@ async def test_workspace_default_only_fills_an_absent_conversation_choice(
     _ = [event async for event in service.subscribe_turn(turn["id"])]
     assert (await store.get_session(session["id"]))["preferences"]["knowledge_bases"] == []
     assert defaults.call_count == (1 if choice is None else 0)
+
+
+@pytest.mark.asyncio
+async def test_session_subscription_receives_persisted_message_events(submission_service):
+    """A device subscribed to an idle session hears both persisted rows."""
+    service, store, _, _, _ = submission_service
+    session = await store.ensure_session(None)
+    sid = session["id"]
+    events: list[dict] = []
+
+    async def collect() -> None:
+        async for event in service.subscribe_session(sid):
+            events.append(event)
+
+    task = asyncio.create_task(collect())
+    await asyncio.sleep(0.05)
+    assert not task.done(), "idle session subscription must stay open"
+
+    await service.start_turn(
+        {"session_id": sid, "content": "Hello from phone",
+         "client_submission_id": "cross-device-1"}
+    )
+    for _ in range(300):
+        reasons = {e.get("metadata", {}).get("reason") for e in events}
+        if {"user_message_persisted", "assistant_message_persisted"} <= reasons:
+            break
+        await asyncio.sleep(0.01)
+
+    reasons = {e.get("metadata", {}).get("reason") for e in events}
+    assert {"user_message_persisted", "assistant_message_persisted"} <= reasons
+    assert all(e.get("type") == "session" for e in events if e.get("metadata", {}).get("reason"))
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)

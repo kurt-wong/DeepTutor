@@ -42,6 +42,7 @@ import {
   type LLMSelection,
 } from "@/features/chat/model/protocol";
 import { UnifiedTurnClient } from "@/features/chat/transport/UnifiedTurnClient";
+import { SessionSubscriptionClient } from "@/features/chat/transport/SessionSubscriptionClient";
 import { buildStartTurnInput } from "@/features/chat/controllers/buildStartTurnInput";
 import type { QCoreReference } from "@/features/chat/model/qcore-reference";
 import { notifySessionsChanged } from "@/lib/session-events";
@@ -1409,7 +1410,7 @@ function reduce(state: ProviderState, action: Action): ProviderState {
         // whose session went live, but the check belongs here too so no
         // background snapshot can ever clobber a streaming turn.
         const local = state.sessions[action.key];
-        if (!local || local.isStreaming || local.status === "running") {
+        if (!local || local.isStreaming || local.status === "running" || (local.queuedMessages?.length ?? 0) > 0) {
           return state;
         }
       }
@@ -2148,8 +2149,9 @@ export function ChatStateAdapterProvider({
   // ``loadSession`` in source order) can trigger a server refresh after
   // a turn finishes without taking a stale closure of ``loadSession``.
   const loadSessionRef = useRef<
-    ((sessionId: string) => Promise<MessageItem[] | undefined>) | null
+    ((sessionId: string, options?: { revalidate?: boolean }) => Promise<MessageItem[] | undefined>) | null
   >(null);
+  const remoteRevalidateSessionsRef = useRef<Set<string>>(new Set());
   const principalRef = useRef(recoveryPrincipal());
   const principalResolvedRef = useRef(principalRef.current !== null);
 
@@ -2189,6 +2191,84 @@ export function ChatStateAdapterProvider({
   useLayoutEffect(() => {
     stateRef.current = state;
   }, [state]);
+
+  const selectedSessionId = state.selectedKey
+    ? state.sessions[state.selectedKey]?.sessionId ?? null
+    : null;
+
+  useEffect(() => {
+    if (!selectedSessionId) return;
+    const sid = selectedSessionId;
+    let revalidateTimer: ReturnType<typeof setTimeout> | null = null;
+    const requestRevalidate = () => {
+      const entry = stateRef.current.sessions[sid];
+      if (!entry) return;
+      if (
+        entry.isStreaming ||
+        entry.status === "running" ||
+        (entry.queuedMessages?.length ?? 0) > 0 ||
+        pendingSubmissionIdsRef.current.has(sid)
+      ) {
+        remoteRevalidateSessionsRef.current.add(sid);
+        return;
+      }
+      remoteRevalidateSessionsRef.current.delete(sid);
+      if (revalidateTimer !== null) clearTimeout(revalidateTimer);
+      revalidateTimer = setTimeout(() => {
+        revalidateTimer = null;
+        void loadSessionRef.current?.(sid, { revalidate: true }).catch(() => {
+          /* a later focus/visibility pass retries */
+        });
+      }, 150);
+    };
+    const client = new SessionSubscriptionClient({
+      sessionId: sid,
+      onEvent: requestRevalidate,
+      onStateChange: (next) => {
+        if (next === "connected") requestRevalidate();
+      },
+    });
+    client.connect();
+    return () => {
+      if (revalidateTimer !== null) clearTimeout(revalidateTimer);
+      client.close();
+    };
+  }, [selectedSessionId]);
+
+  useEffect(() => {
+    const sid = selectedSessionId;
+    if (!sid || !remoteRevalidateSessionsRef.current.has(sid)) return;
+    const entry = stateRef.current.sessions[sid];
+    if (!entry) return;
+    if (
+      entry.isStreaming ||
+      entry.status === "running" ||
+      (entry.queuedMessages?.length ?? 0) > 0 ||
+      pendingSubmissionIdsRef.current.has(sid)
+    ) {
+      return;
+    }
+    remoteRevalidateSessionsRef.current.delete(sid);
+    void loadSessionRef.current?.(sid, { revalidate: true }).catch(() => {});
+  }, [state, selectedSessionId]);
+
+  useEffect(() => {
+    const sid = selectedSessionId;
+    if (!sid || typeof window === "undefined") return;
+    const refresh = () => {
+      if (document.visibilityState === "visible") {
+        void loadSessionRef.current?.(sid, { revalidate: true }).catch(() => {});
+      }
+    };
+    window.addEventListener("focus", refresh);
+    window.addEventListener("pageshow", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("pageshow", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [selectedSessionId]);
 
   useEffect(() => {
     if (!state.selectedKey) return;
@@ -2819,7 +2899,13 @@ export function ChatStateAdapterProvider({
         // re-subscribing from ``after_seq: 0`` would replay them on top of
         // what we have, and the snapshot predates the turn anyway.
         const local = stateRef.current.sessions[key];
-        if (!local || local.isStreaming || local.status === "running") return;
+        if (
+          !local ||
+          local.isStreaming ||
+          local.status === "running" ||
+          (local.queuedMessages?.length ?? 0) > 0 ||
+          pendingSubmissionIdsRef.current.has(key)
+        ) return;
       }
       // Other conversations' opened traces go back to their previews, as on
       // any switch; this one's are moot, its messages are read afresh below.

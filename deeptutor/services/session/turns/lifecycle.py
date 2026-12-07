@@ -71,6 +71,10 @@ class TurnLifecycle:
         # frontend sends the v2 ``ask_user`` shape.
         self._inboxes: dict[str, TurnInbox] = {}
         self._reply_queues: dict[str, asyncio.Queue[dict[str, Any] | None]] = {}
+        # Cross-device session notifications. This is deliberately separate
+        # from per-turn subscriber queues: a session can have no active turn
+        # and still need to tell other devices that a message was persisted.
+        self._session_subscribers: dict[str, set[asyncio.Queue[dict[str, Any] | None]]] = {}
 
     async def close(self, *, drain_timeout_seconds: float = 0.0) -> None:
         """Stop accepting work and deterministically release runtime resources."""
@@ -93,6 +97,13 @@ class TurnLifecycle:
         for queue in reply_queues:
             with contextlib.suppress(asyncio.QueueFull):
                 queue.put_nowait(None)
+        async with self._lock:
+            session_queues = list(self._session_subscribers.values())
+            self._session_subscribers.clear()
+        for queues in session_queues:
+            for queue in list(queues):
+                with contextlib.suppress(asyncio.QueueFull):
+                    queue.put_nowait(None)
         if tasks:
             if drain_timeout_seconds > 0:
                 _done, pending = await asyncio.wait(tasks, timeout=float(drain_timeout_seconds))
@@ -617,16 +628,64 @@ class TurnLifecycle:
             "timestamp": time.time(),
         }
 
+    async def publish_session_event(
+        self,
+        session_id: str,
+        reason: str,
+        **metadata: Any,
+    ) -> None:
+        """Tell every subscriber of a session that its stored state changed.
+
+        This is deliberately notification-only: message bodies and attachment
+        bytes stay in the store/AttachmentStore, and subscribers re-read the
+        session. Publishing must never fail the turn that produced the message.
+        """
+        sid = str(session_id or "").strip()
+        if not sid:
+            return
+        event = StreamEvent(
+            type=StreamEventType.SESSION,
+            source="session_events",
+            metadata={"session_id": sid, "reason": reason, **metadata},
+        )
+        event.session_id = sid
+        payload = event.to_dict()
+        async with self._lock:
+            queues = list(self._session_subscribers.get(sid, ()))
+        for queue in queues:
+            with contextlib.suppress(asyncio.QueueFull):
+                queue.put_nowait(payload)
+
     async def subscribe_session(
         self,
         session_id: str,
         after_seq: int = 0,
     ) -> AsyncIterator[dict[str, Any]]:
-        active_turn = await self.store.get_active_turn(session_id)
-        if active_turn is None:
+        sid = str(session_id or "").strip()
+        if not sid:
             return
-        async for item in self.subscribe_turn(active_turn["id"], after_seq=after_seq):
-            yield item
+        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=64)
+        async with self._lock:
+            self._session_subscribers.setdefault(sid, set()).add(queue)
+        try:
+            # If a turn is already active, replay it first; the session-level
+            # queue still catches messages published while we are streaming.
+            active_turn = await self.store.get_active_turn(sid)
+            if active_turn is not None:
+                async for item in self.subscribe_turn(active_turn["id"], after_seq=after_seq):
+                    yield item
+            while True:
+                event = await queue.get()
+                if event is None:
+                    return
+                yield event
+        finally:
+            async with self._lock:
+                queues = self._session_subscribers.get(sid)
+                if queues is not None:
+                    queues.discard(queue)
+                    if not queues:
+                        self._session_subscribers.pop(sid, None)
 
     async def _publish_mastery_path_change(
         self,

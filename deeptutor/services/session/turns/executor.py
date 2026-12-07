@@ -159,6 +159,13 @@ class TurnExecutor:
             event: StreamEvent,
         ) -> dict[str, Any]: ...
 
+        async def publish_session_event(
+            self,
+            session_id: str,
+            reason: str,
+            **metadata: Any,
+        ) -> None: ...
+
         async def _grade_submitted_card_answer(
             self,
             execution: _TurnExecution,
@@ -1054,6 +1061,18 @@ class TurnExecutor:
                     },
                     **parent_kwargs,
                 )
+                # Notification only; the row above is already committed.
+                try:
+                    await self.publish_session_event(
+                        session_id,
+                        "user_message_persisted",
+                        turn_id=turn_id,
+                    )
+                except Exception:
+                    logger.warning(
+                        "session event publish failed for user message %s",
+                        turn_id, exc_info=True,
+                    )
 
             # The main chat surface is the learner's primary source of
             # questions. Record it as an L1 trace so the memory backlog and
@@ -1363,6 +1382,18 @@ class TurnExecutor:
                     metadata=assistant_provider_metadata,
                 )
             await self.store.link_turn_message(turn_id, assistant_message_id)
+            # Notification only; assistant row + turn link are committed.
+            try:
+                await self.publish_session_event(
+                    session_id,
+                    "assistant_message_persisted",
+                    turn_id=turn_id,
+                )
+            except Exception:
+                logger.warning(
+                    "session event publish failed for assistant message %s",
+                    turn_id, exc_info=True,
+                )
             turn_status, turn_error = _resolve_turn_outcome(
                 assistant_events,
                 pending_done_event,
@@ -1449,6 +1480,18 @@ class TurnExecutor:
                 execution.lease_lost = True
                 raise asyncio.CancelledError
             await self._publish_live_event(execution, pending_done_event)
+            try:
+                await self.publish_session_event(
+                    session_id,
+                    "turn_state_changed",
+                    turn_id=turn_id,
+                    status=turn_status,
+                )
+            except Exception:
+                logger.warning(
+                    "session event publish failed for turn state %s",
+                    turn_id, exc_info=True,
+                )
             stream_done_sent = True
             await self._flush_buffered_events(execution)
             if not is_regenerate and turn_status == "completed":

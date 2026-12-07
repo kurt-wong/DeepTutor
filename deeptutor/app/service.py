@@ -411,11 +411,8 @@ class TurnApplicationService:
         session_id: str,
         after_seq: int = 0,
     ) -> AsyncIterator[dict[str, Any]]:
-        active = await self.check_active_turn(session_id)
-        turn_id = str((active or {}).get("turn_id") or "")
-        if not turn_id:
-            return
-        async for event in self.subscribe_turn(turn_id, after_seq):
+        _store, runtime = self._resolve()
+        async for event in runtime.subscribe_session(session_id, after_seq=after_seq):
             yield event
 
     async def check_active_turn(self, session_id: str) -> dict[str, Any] | None:
