@@ -143,10 +143,6 @@
     "mastery_leave": {
       "class_path": "deeptutor.capabilities.mastery.tools:MasteryLeaveTool",
       "order": 59
-    },
-    "teaching_material_search": {
-      "class_path": "deeptutor.tools.teaching_material:TeachingMaterialSearchTool",
-      "order": 60
     }
   },
   "routes": [

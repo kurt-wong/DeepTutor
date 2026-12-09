@@ -25,6 +25,7 @@ const library: SourceLibrary = {
   books: [source('', 'Original book'), source('Research', 'Research book')],
   notebooks: [],
   knowledgeBases: [],
+  teachingMaterials: [],
   chats: [],
   questionSets: [],
   drafts: [],

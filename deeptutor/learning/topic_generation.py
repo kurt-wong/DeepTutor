@@ -77,6 +77,12 @@ def _source_payload(sources: list[TopicSource]) -> list[dict[str, Any]]:
             omitted = int((source.metadata or {}).get("documents_omitted") or 0)
             if omitted > 0:
                 entry["documents_omitted"] = omitted
+        if source.kind == TopicSourceKind.TEACHING_MATERIAL:
+            metadata = source.metadata or {}
+            entry["material_id"] = str(metadata.get("material_id") or source.source_id or "")
+            entry["selection"] = str(metadata.get("selection") or "material")
+            entry["unit_ids"] = list(metadata.get("unit_ids") or [])
+            entry["material_version"] = str(metadata.get("material_version") or "")
         payload.append(entry)
         if remaining <= 0:
             break
@@ -139,6 +145,71 @@ def _inventory_metadata(inventory: tuple[list[str], int]) -> dict[str, Any]:
         "documents": documents,
         **({"documents_omitted": omitted} if omitted > 0 else {}),
     }
+
+
+async def _ground_teaching_material_source(source: TopicSource, *, query: str) -> TopicSource:
+    """Ground a route in the selected LML material/chapter/unit scope.
+
+    This is a direct, read-only LML read. It never exports the material into a
+    knowledge base and never claims to have read pages it did not open.
+    """
+    grounded = source.model_copy(deep=True)
+    if grounded.kind != TopicSourceKind.TEACHING_MATERIAL or not grounded.available:
+        return grounded
+    metadata = dict(grounded.metadata or {})
+    material_id = str(metadata.get("material_id") or grounded.source_id or "").strip()
+    if not material_id:
+        grounded.available = False
+        grounded.metadata = {**metadata, "unavailable_during_generation": True}
+        return grounded
+    try:
+        from deeptutor.learning import lml
+
+        selection = str(metadata.get("selection") or "material")
+        unit_ids = [str(x) for x in (metadata.get("unit_ids") or []) if str(x).strip()]
+        chapters = [str(x) for x in (metadata.get("chapter_keys") or []) if str(x).strip()]
+        units: list[lml.LMLUnit] = []
+        if unit_ids:
+            units = lml.read_units(unit_ids)
+        elif chapters:
+            for chapter in chapters:
+                units.extend(lml.units(material_id, chapter=chapter, limit=120))
+        else:
+            units = lml.units(material_id, limit=120)
+        # The route only needs enough grounding to identify the material's
+        # shape; tutoring rereads exact units via read_source.
+        selected = units[:12]
+        excerpt_parts: list[str] = []
+        documents: list[str] = []
+        for unit in selected:
+            label = f"{unit.chapter or unit.section or '未分章'} · {unit.title or unit.unit_id}"
+            if unit.pdf_page_start is not None:
+                label += f" (PDF p.{unit.pdf_page_start}-{unit.pdf_page_end or unit.pdf_page_start})"
+            documents.append(label)
+            excerpt_parts.append(f"[{label}]\n{unit.text.strip()[:1200]}")
+        excerpt = "\n\n".join(excerpt_parts)[:_MAX_SOURCE_EXCERPT]
+        if not excerpt:
+            raise ValueError("selected LML scope has no eligible text")
+        grounded.excerpt = excerpt
+        grounded.metadata = {
+            **metadata,
+            "grounded_for_route": True,
+            "category": "teaching_material",
+            "material_id": material_id,
+            "selection": selection,
+            "unit_ids": [u.unit_id for u in selected],
+            "documents": documents[:_MAX_KB_DOCUMENTS],
+            "material_version": str(metadata.get("material_version") or ""),
+        }
+    except Exception:
+        logger.exception(
+            "Teaching-material grounding failed material=%s label=%s",
+            material_id,
+            grounded.label,
+        )
+        grounded.available = False
+        grounded.metadata = {**metadata, "unavailable_during_generation": True}
+    return grounded
 
 
 async def _ground_file_source(source: TopicSource) -> TopicSource:
@@ -254,10 +325,14 @@ async def ground_topic_sources(
             if source.kind == TopicSourceKind.KNOWLEDGE_BASE
             else [source.metadata.get("kb_name", "")]
         )
+        if source.kind == TopicSourceKind.TEACHING_MATERIAL:
+            refs = []
         with learning_source_access(refs):
             return await ground_one(source)
 
     async def ground_one(source: TopicSource) -> TopicSource:
+        if source.kind == TopicSourceKind.TEACHING_MATERIAL:
+            return await _ground_teaching_material_source(source, query=query)
         if source.kind == TopicSourceKind.FILE:
             return await _ground_file_source(source)
         return await _ground_knowledge_base_source(source, query=query)

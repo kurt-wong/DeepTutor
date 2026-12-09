@@ -286,8 +286,11 @@ class ConfirmTopicRequest(GenerateTopicDraftRequest):
     modules: list[ModuleInput] = Field(default_factory=list, max_length=MAX_MODULE_LIMIT)
 
 
-class EditTopicMapRequest(BaseModel):
-    modules: list[ModuleInput] = Field(..., min_length=1, max_length=MAX_MODULE_LIMIT)
+class ReplaceTopicSourcesRequest(BaseModel):
+    sources: list[TopicSourceRequest] = Field(default_factory=list, max_length=16)
+
+
+class EditTopicMapRequest(BaseModel):    modules: list[ModuleInput] = Field(..., min_length=1, max_length=MAX_MODULE_LIMIT)
 
 
 class LearnerOverrideRequest(BaseModel):
@@ -296,7 +299,7 @@ class LearnerOverrideRequest(BaseModel):
 
 
 def _topic_sources(items: list[TopicSourceRequest]) -> list[TopicSource]:
-    return [
+    sources = [
         TopicSource(
             id=item.id.strip() or f"source_{uuid.uuid4().hex}",
             kind=item.kind,
@@ -309,6 +312,30 @@ def _topic_sources(items: list[TopicSourceRequest]) -> list[TopicSource]:
         )
         for index, item in enumerate(items)
     ]
+    for source in sources:
+        if source.kind != TopicSourceKind.TEACHING_MATERIAL:
+            continue
+        from deeptutor.learning import lml
+
+        metadata = dict(source.metadata or {})
+        material_id = str(metadata.get("material_id") or source.source_id).strip()
+        try:
+            errors = lml.validate_source(
+                material_id,
+                unit_ids=metadata.get("unit_ids") or [],
+                chapter_keys=metadata.get("chapter_keys") or [],
+                subject=str(metadata.get("subject") or ""),
+            )
+        except lml.LMLUnavailable:
+            source.available = False
+            source.metadata = {**metadata, "unavailable_during_generation": True}
+            continue
+        if errors:
+            raise HTTPException(
+                status_code=422,
+                detail={"material_id": material_id, "source_errors": errors},
+            )
+    return sources
 
 
 def _topic_source_aliases(
@@ -639,6 +666,30 @@ async def create_topic(body: ConfirmTopicRequest):
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     payload = await asyncio.to_thread(_topic_payload, store, path_id)
     payload["path_revision"] = progress.version
+    return payload
+
+
+@router.put("/topics/{path_id}/sources")
+async def replace_topic_sources(path_id: str, body: ReplaceTopicSourcesRequest):
+    """Add/replace materials without silently rebuilding the existing outline."""
+    _validate_book_id(path_id)
+    sources = _topic_sources(body.sources)
+    store = LearningStore()
+
+    def save():
+        progress = store.load(path_id)
+        if progress is None:
+            raise HTTPException(404, "Mastery topic not found")
+        topic = store.get_topic(path_id, progress=progress)
+        if topic is None:
+            raise HTTPException(404, "Mastery topic not found")
+        return store.put_topic(topic.metadata, sources)
+
+    try:
+        await asyncio.to_thread(save)
+    except HTTPException:
+        raise
+    payload = await asyncio.to_thread(_topic_payload, store, path_id)
     return payload
 
 

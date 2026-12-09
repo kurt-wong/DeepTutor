@@ -67,6 +67,7 @@ class TopicMaterial:
     full_text: str = ""
     available: bool = True
     note: str = ""
+    metadata: dict[str, Any] = field(default_factory=dict)
 
     @property
     def readable(self) -> bool:
@@ -83,6 +84,9 @@ class TopicMaterials:
 
     def source_index(self) -> dict[str, str]:
         return {m.sid: m.full_text for m in self.materials if m.readable}
+
+    def source_meta(self) -> dict[str, dict[str, Any]]:
+        return {m.sid: m.metadata for m in self.materials if m.readable and m.metadata}
 
 
 def _clip(text: str, limit: int) -> str:
@@ -203,6 +207,116 @@ def _load_book_materials(source_id: str, label: str, budget: int) -> list[TopicM
             )
         )
     return materials
+
+
+def _load_teaching_material(
+    source: Any, label: str, budget: int
+) -> list[TopicMaterial]:
+    """Read a topic's selected LML material directly (no KB copy).
+
+    The source metadata describes one of three scopes:
+    ``units`` (explicit ids), ``chapters`` (chapter keys) or ``material``
+    (all eligible units, grouped by chapter and bounded by the material
+    budget).  Every returned row carries the exact citation identity.
+    """
+    from deeptutor.learning import lml
+
+    metadata = dict(getattr(source, "metadata", None) or {})
+    material_id = str(metadata.get("material_id") or getattr(source, "source_id", "") or "").strip()
+    if not material_id:
+        return [TopicMaterial(sid="", kind="teaching_material", name=label,
+                              available=False, note="no LML material id")]
+    material = lml.material(material_id)
+    if material is None:
+        return [TopicMaterial(sid="", kind="teaching_material", name=label,
+                              available=False, note="LML material not found")]
+    selection = str(metadata.get("selection") or "material")
+    explicit_ids = [str(x) for x in (metadata.get("unit_ids") or []) if str(x).strip()]
+    chapter_keys = [str(x) for x in (metadata.get("chapter_keys") or []) if str(x).strip()]
+
+    units: list[lml.LMLUnit] = []
+    try:
+        if selection == "units" or explicit_ids:
+            units = lml.read_units(explicit_ids)
+        elif selection == "chapters" and chapter_keys:
+            for chapter in chapter_keys:
+                units.extend(lml.units(material_id, chapter=chapter, limit=200))
+        else:
+            offset = 0
+            seen_chapters: set[str] = set()
+            while True:
+                page = lml.units(material_id, limit=200, offset=offset)
+                if not page:
+                    break
+                for unit in page:
+                    chapter = unit.chapter or unit.section or material.chapter or "未分章"
+                    if chapter not in seen_chapters and len(seen_chapters) >= MAX_CHAPTERS_PER_BOOK:
+                        continue
+                    seen_chapters.add(chapter)
+                    units.append(unit)
+                offset += len(page)
+                if len(page) < 200:
+                    break
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("LML source load failed material=%s", material_id)
+        return [TopicMaterial(sid="", kind="teaching_material", name=label,
+                              available=False, note=f"LML read failed: {type(exc).__name__}")]
+
+    if not units:
+        return [TopicMaterial(sid="", kind="teaching_material", name=label,
+                              available=False, note="no eligible units in the selected scope")]
+
+    rows: list[TopicMaterial] = []
+    spent = 0
+    seen: set[str] = set()
+    for unit in units:
+        if unit.unit_id in seen:
+            continue
+        seen.add(unit.unit_id)
+        if spent >= budget:
+            rows.append(TopicMaterial(
+                sid="", kind="teaching_material",
+                name=f"{label} · {unit.chapter or unit.section or material.chapter or '未分章'}",
+                available=False, note="beyond this turn's material budget",
+            ))
+            break
+        text = unit.text.strip()
+        if not text:
+            rows.append(TopicMaterial(
+                sid="", kind="teaching_material",
+                name=f"{label} · {unit.title or unit.unit_id}",
+                available=False, note="unit has no readable text",
+            ))
+            continue
+        clipped = _clip(text, min(MAX_CHAPTER_CHARS, budget - spent))
+        spent += len(clipped)
+        chapter = unit.chapter or unit.section or material.chapter or "未分章"
+        sid = f"lml:{material_id}:{unit.unit_id}"
+        rows.append(TopicMaterial(
+            sid=sid,
+            kind="teaching_material",
+            name=f"《{material.title}》 · {chapter} · {unit.title or unit.unit_id}",
+            outline=_clip(unit.title or text, MAX_OUTLINE_CHARS),
+            full_text=clipped,
+            metadata={
+                "type": "teaching_material",
+                "material_id": material_id,
+                "unit_id": unit.unit_id,
+                "material_title": material.title,
+                "subject": material.subject,
+                "chapter": chapter,
+                "section": unit.section,
+                "unit_title": unit.title,
+                "pdf_page_start": unit.pdf_page_start,
+                "pdf_page_end": unit.pdf_page_end,
+                "printed_page_start": unit.printed_page_start,
+                "printed_page_end": unit.printed_page_end,
+                "source_hash": unit.source_hash,
+                "quality_status": unit.quality_status,
+                "retrieval_method": "lml_unit_read",
+            },
+        ))
+    return rows
 
 
 def _load_notebook_material(source_id: str, label: str, budget: int) -> TopicMaterial:
@@ -496,6 +610,8 @@ def build_topic_materials(sources: Iterable[Any]) -> TopicMaterials:
             with workspace_context(origin) if origin is not None else nullcontext():
                 if kind == "book":
                     loaded = _load_book_materials(source_id, label, budget)
+                elif kind == "teaching_material":
+                    loaded = _load_teaching_material(source, label, budget)
                 elif kind == "notebook":
                     loaded = [_load_notebook_material(source_id, label, budget)]
                 elif kind == "chat":
@@ -572,6 +688,15 @@ def render_topic_manifest(materials: TopicMaterials) -> tuple[str, dict[str, str
             )
         if material.outline:
             row += f"\n  about: {material.outline!r}"
+        citation = material.metadata.get("type") == "teaching_material"
+        if citation:
+            row += (
+                f"\n  material_id={material.metadata.get('material_id')}"
+                f" unit_id={material.metadata.get('unit_id')}"
+                f" PDF页={material.metadata.get('pdf_page_start')}"
+                f"-{material.metadata.get('pdf_page_end')}"
+                f" hash={str(material.metadata.get('source_hash') or '')[:12]}"
+            )
         rows.append(row)
 
     header = (
@@ -582,6 +707,8 @@ def render_topic_manifest(materials: TopicMaterials) -> tuple[str, dict[str, str
         "knowledge point actually needs. Do not read them all up front.\n"
         "- Rows marked `search with rag` are knowledge bases: query them with the "
         "rag tool using the kb_name shown.\n"
+        "- Rows type=`teaching_material` are the formal Learning Material Library; "
+        "they are read directly with read_source and cite material_id/unit_id/PDF页/hash.\n"
         "- Rows marked `unavailable` cannot be read at all. Never describe or "
         "quote their contents. Say plainly that the material is not readable and "
         "offer to teach from what is available."

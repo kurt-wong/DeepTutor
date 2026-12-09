@@ -155,6 +155,7 @@ class MasteryLoopCapability:
             # The tutor calls this tool on its own schedule instead.
             updated = dict(kwargs)
             updated["source_index"] = context.metadata.get("mastery_topic_source_index") or {}
+            updated["source_meta"] = context.metadata.get("mastery_topic_source_meta") or {}
             updated["_mastery_source_context"] = True
             updated[TOOL_EVENT_PROJECTION] = ToolEventProjection()
             return updated
@@ -172,6 +173,12 @@ class MasteryLoopCapability:
                 state["quiz_graded"] = True
             updated["_mastery_path_id"] = path_id
             updated["_attached_kb_names"] = list(context.knowledge_bases)
+            source_kinds = context.metadata.get("mastery_topic_source_kinds") or {}
+            updated["_mastery_topic_source_kinds"] = dict(source_kinds)
+            updated["_mastery_topic_source_ids"] = [
+                source_id for source_id, kind in source_kinds.items()
+                if kind == "teaching_material"
+            ]
             updated["_inspected_image_hashes"] = list(
                 context.extension("source_visual_evidence").get("image_hashes", [])
             )

@@ -422,6 +422,7 @@ export type TopicSourceKind =
   | "book"
   | "notebook"
   | "knowledge_base"
+  | "teaching_material"
   | "file"
   | "chat"
   | "question_bank"

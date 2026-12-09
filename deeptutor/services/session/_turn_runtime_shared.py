@@ -458,7 +458,9 @@ def _mastery_loop_managed(workspace_mode: str, capability: str) -> bool:
     return workspace_mode == WORKSPACE_MODE_MASTERY and capability in _MASTERY_AGENTIC_ACTIONS
 
 
-def _topic_material_manifest(path_id: str) -> tuple[str, dict[str, str]]:
+def _topic_material_manifest(
+    path_id: str,
+) -> tuple[str, dict[str, str], dict[str, dict[str, Any]], dict[str, str]]:
     """Load a mastery topic's materials as (manifest, read_source index).
 
     Storage-bound and synchronous; the caller runs it off the event loop. A
@@ -475,10 +477,10 @@ def _topic_material_manifest(path_id: str) -> tuple[str, dict[str, str]]:
         store = LearningStore()
         progress = store.load(path_id)
         if progress is None:
-            return "", {}
+            return "", {}, {}, {}
         topic = store.get_topic(path_id, progress=progress)
         if topic is None or not topic.sources:
-            return "", {}
+            return "", {}, {}, {}
         materials = build_topic_materials(topic.sources)
         if materials.warnings:
             logger.warning(
@@ -487,10 +489,13 @@ def _topic_material_manifest(path_id: str) -> tuple[str, dict[str, str]]:
                 len(materials.warnings),
                 ", ".join(materials.warnings),
             )
-        return render_topic_manifest(materials)
+        manifest, index = render_topic_manifest(materials)
+        return manifest, index, materials.source_meta(), {
+            source.id: source.kind.value for source in topic.sources
+        }
     except Exception:
         logger.exception("Failed to build topic materials for mastery path %s", path_id)
-        return "", {}
+        return "", {}, {}
 
 
 def _reading_action_context(

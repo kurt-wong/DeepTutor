@@ -1294,6 +1294,9 @@ class ReadSourceTool(_PromptHintsMixin, BaseTool):
             )
         content = str(full_text)
         metadata: dict[str, Any] = {"source_id": source_id, "char_count": len(content)}
+        source_meta = kwargs.get("source_meta")
+        if isinstance(source_meta, dict) and isinstance(source_meta.get(source_id), dict):
+            metadata["citation"] = source_meta[source_id]
         if source_id.startswith("hs-tutor-"):
             offset = kwargs.get("offset", 0)
             if type(offset) is not int or not 0 <= offset < len(content):

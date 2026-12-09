@@ -939,10 +939,17 @@ class TurnExecutor:
             # Guarded on an empty chat-path index so materials the learner
             # attached to *this turn* (which took the chat path above) always win.
             mastery_topic_source_index: dict[str, str] = {}
+            mastery_topic_source_meta: dict[str, dict[str, Any]] = {}
+            mastery_topic_source_kinds: dict[str, str] = {}
             if workspace_mode == WORKSPACE_MODE_MASTERY and not source_index:
                 topic_path_id = _mastery_path_id(payload.get("mastery_path_id"))
                 if topic_path_id:
-                    source_manifest_text, mastery_topic_source_index = await asyncio.to_thread(
+                    (
+                        source_manifest_text,
+                        mastery_topic_source_index,
+                        mastery_topic_source_meta,
+                        mastery_topic_source_kinds,
+                    ) = await asyncio.to_thread(
                         _topic_material_manifest, topic_path_id
                     )
 
@@ -1232,6 +1239,8 @@ class TurnExecutor:
                         **mastery_topic_source_index,
                         **getattr(history_result, "history_sources", {}),
                     },
+                    "mastery_topic_source_meta": mastery_topic_source_meta,
+                    "mastery_topic_source_kinds": mastery_topic_source_kinds,
                 },
             )
 

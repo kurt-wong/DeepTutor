@@ -364,6 +364,26 @@ def validate_evidence(
     exact pages it cites, so a re-index that leaves those pages unchanged
     (e.g. another document added to the same KB) does not strand it (#2650).
     """
+    if evidence.get("mode") == "teaching_material_text":
+        from deeptutor.learning import lml
+
+        if evidence.get("objective_fingerprint") != objective_fingerprint(progress, kp_id):
+            raise LessonUnavailable("The objective changed since this lesson was prepared.")
+        citations = evidence.get("sources") or []
+        if not citations:
+            raise LessonUnavailable("The teaching-material lesson has no citations.")
+        ids = [str(c.get("unit_id") or "") for c in citations if c.get("unit_id")]
+        try:
+            units = {u.unit_id: u for u in lml.read_units(ids)}
+        except Exception as exc:  # noqa: BLE001
+            raise LessonUnavailable("The selected teaching material is unavailable.") from exc
+        for citation in citations:
+            unit = units.get(str(citation.get("unit_id") or ""))
+            if unit is None:
+                raise LessonUnavailable("A cited teaching-material unit is no longer eligible.")
+            if citation.get("source_hash") and citation["source_hash"] != unit.source_hash:
+                raise LessonUnavailable("A cited teaching material changed. Prepare the lesson again.")
+        return
     topic = store.get_topic(progress.book_id, progress=progress)
     scope = selected_scope(topic, progress, kp_id)
     if not scope:
@@ -673,6 +693,109 @@ def _repair_page(
     # Check the repair together with its original, including when the original
     # was second in a batch. Other original pages remain in the source packet.
     return [original, addition] + [s for i, s in enumerate(sources) if i != start + local]
+
+
+async def prepare_teaching_material_lesson(
+    store: Any,
+    path_id: str,
+    kp_id: str,
+) -> dict[str, Any] | None:
+    """Build text evidence for an objective whose sources are LML units.
+
+    This is deliberately separate from ``prepare_lesson``: LML units carry
+    their own text and citation identity, so no PDF page rendering or vision
+    model is involved.  Returns ``None`` when the objective has no LML source.
+    """
+    from deeptutor.learning import lml
+
+    progress = store.load(path_id)
+    if progress is None:
+        return None
+    topic = store.get_topic(path_id, progress=progress)
+    kp, _, _ = find_knowledge_point(progress, kp_id)
+    if topic is None or kp is None:
+        return None
+    selected_ids = set(kp.topic_source_ids or [])
+    sources = [
+        source for source in topic.sources
+        if source.kind.value == "teaching_material"
+        and source.available
+        and (not selected_ids or source.id in selected_ids)
+    ]
+    if not sources:
+        return None
+
+    citations: list[dict[str, Any]] = []
+    texts: list[str] = []
+    for source in sources:
+        metadata = dict(source.metadata or {})
+        material_id = str(metadata.get("material_id") or source.source_id or "")
+        try:
+            if metadata.get("unit_ids"):
+                units = lml.read_units(metadata.get("unit_ids") or [])
+            elif metadata.get("chapter_keys"):
+                units = []
+                for chapter in metadata.get("chapter_keys") or []:
+                    units.extend(lml.units(material_id, chapter=str(chapter), limit=60))
+            else:
+                units = lml.units(material_id, limit=60)
+        except Exception as exc:  # noqa: BLE001
+            raise LessonUnavailable(
+                "A selected teaching material is unavailable. Restore it or update the outline."
+            ) from exc
+        for unit in units[:12]:
+            citations.append({
+                "type": "teaching_material",
+                "material_id": unit.material_id,
+                "unit_id": unit.unit_id,
+                "material_title": unit.material_title,
+                "chapter": unit.chapter or unit.section,
+                "page_start": unit.pdf_page_start,
+                "page_end": unit.pdf_page_end,
+                "source_hash": unit.source_hash,
+                "retrieval_method": "lml_unit_read",
+            })
+            if unit.text.strip():
+                texts.append(unit.text.strip()[:1800])
+    if not citations:
+        raise LessonUnavailable("The selected teaching-material scope has no eligible text.")
+
+    obj_key = objective_fingerprint(progress, kp_id)
+    scope_key = _fingerprint({
+        "sources": [s.id for s in sources],
+        "citations": citations,
+        "kind": "teaching_material_text",
+    })
+    evidence = {
+        "id": _fingerprint([obj_key, scope_key, citations]),
+        "schema_version": SCHEMA,
+        "knowledge_point_id": kp_id,
+        "objective_fingerprint": obj_key,
+        "scope_fingerprint": scope_key,
+        "status": "ready",
+        "mode": "teaching_material_text",
+        "sources": citations,
+        "text": "\n\n".join(texts),
+        "coverage": {
+            "complete": True,
+            "scope": "objective",
+            "focus": "",
+            "missing": "",
+            "covered": [c["unit_id"] for c in citations],
+        },
+        "created_at": time.time(),
+    }
+
+    def commit(tx: Any) -> None:
+        if objective_fingerprint(tx.progress, kp_id) != obj_key:
+            raise LessonUnavailable("The objective changed while preparing the lesson. Retry.")
+        tx.progress.lesson_evidence[kp_id] = evidence
+        tx.progress.assessment_evidence[kp_id] = evidence
+        tx.progress.source_grounded = True
+        tx.touch()
+
+    await asyncio.to_thread(store.mutate, path_id, commit)
+    return evidence
 
 
 async def prepare_lesson(
@@ -1212,4 +1335,15 @@ def lesson_context(evidence: dict[str, Any]) -> str:
 
 
 def public_sources(evidence: dict[str, Any]) -> list[dict[str, Any]]:
+    if evidence.get("mode") == "teaching_material_text":
+        return [
+            {
+                "type": "teaching_material",
+                "title": c.get("material_title") or c.get("material_id"),
+                "unit_id": c.get("unit_id"),
+                "page": c.get("page_start"),
+                "source_hash": c.get("source_hash"),
+            }
+            for c in evidence.get("sources", [])
+        ]
     return [public_source(SourceRef.model_validate(s["ref"])) for s in evidence.get("sources", [])]

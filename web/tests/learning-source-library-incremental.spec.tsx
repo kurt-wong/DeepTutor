@@ -89,6 +89,7 @@ it('renders the ready KB tab while the question bank tab is still loading', () =
     books: [],
     notebooks: [],
     knowledgeBases: [kb],
+    teachingMaterials: [],
     chats: [],
     questionSets: [],
     drafts: [],

@@ -45,6 +45,10 @@
       "class_path": "deeptutor.tools.builtin:KbFilesTool",
       "order": 6
     },
+    "teaching_material_search": {
+      "class_path": "deeptutor.tools.teaching_material:TeachingMaterialSearchTool",
+      "order": 7
+    },
     "obsidian_search": {
       "class_path": "deeptutor.capabilities.obsidian.tools:ObsidianSearchTool",
       "order": 63

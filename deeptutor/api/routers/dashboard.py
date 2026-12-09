@@ -166,6 +166,69 @@ async def get_learning_index():
     return {"sources": result, "failed": failed}
 
 
+@router.get("/source-library/teaching-materials")
+async def list_teaching_materials(
+    subject: str = "", search: str = "", limit: int = 50, offset: int = 0
+):
+    """Materials in the formal Learning Material Library (read-only)."""
+    from deeptutor.learning import lml
+
+    if not 1 <= limit <= 200 or offset < 0:
+        raise HTTPException(422, "Use limit 1-200 and a nonnegative offset.")
+    try:
+        items = lml.list_materials(
+            subject=subject or None, search=search, limit=limit, offset=offset
+        )
+    except lml.LMLUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    return {
+        "items": [item.as_dict() for item in items],
+        "unavailable_workspaces": [],
+        "total": len(items),
+        "offset": offset,
+        "limit": limit,
+    }
+
+
+@router.get("/source-library/teaching-materials/{material_id}/chapters")
+async def list_teaching_material_chapters(material_id: str):
+    from deeptutor.learning import lml
+
+    try:
+        item = lml.material(material_id)
+        if item is None:
+            raise HTTPException(404, "Learning material not found")
+        return {"material": item.as_dict(),
+                "items": [chapter.as_dict() for chapter in lml.chapters(material_id)]}
+    except lml.LMLUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.get("/source-library/teaching-materials/{material_id}/units")
+async def list_teaching_material_units(
+    material_id: str, chapter: str = "", limit: int = 200, offset: int = 0
+):
+    from deeptutor.learning import lml
+
+    if not 1 <= limit <= 200 or offset < 0:
+        raise HTTPException(422, "Use limit 1-200 and a nonnegative offset.")
+    try:
+        item = lml.material(material_id)
+        if item is None:
+            raise HTTPException(404, "Learning material not found")
+        units = lml.units(
+            material_id, chapter=chapter or None, limit=limit, offset=offset
+        )
+        return {
+            "material": item.as_dict(),
+            "items": [unit.as_dict() for unit in units],
+            "offset": offset,
+            "limit": limit,
+        }
+    except lml.LMLUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
 @router.get("/source-library/{kind}")
 async def get_source_library(kind: str, limit: int = 50, offset: int = 0, search: str = ""):
     """Source indexes of the request's workspace, for the topic and book pickers."""

@@ -147,6 +147,7 @@ export function SourcesStep({
     setOpened(next)
   }
   const groups = [
+    { key: 'teachingMaterials', label: 'Teaching materials', icon: BookOpen },
     { key: 'knowledgeBases', label: 'Knowledge bases', icon: Database },
     { key: 'notebooks', label: 'Notebooks', icon: Notebook },
     { key: 'books', label: 'Books', icon: BookOpen },

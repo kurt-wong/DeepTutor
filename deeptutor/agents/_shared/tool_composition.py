@@ -79,6 +79,7 @@ _ALWAYS_ON_TOOLS: tuple[str, ...] = (
     "github",
     "ask_user",
     "cron",
+    "teaching_material_search",
 )
 
 # Built-ins that survive an exclusive knowledge capability when other KBs are

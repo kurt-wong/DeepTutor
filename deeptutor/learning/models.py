@@ -552,6 +552,10 @@ class TopicSourceKind(str, Enum):
 
     GOAL = "goal"
     BOOK = "book"
+    #: One material from the Learning Material Library. Unlike a knowledge
+    #: base, this is read directly through the LML adapter; it is never copied
+    #: into a DeepTutor KB.
+    TEACHING_MATERIAL = "teaching_material"
     NOTEBOOK = "notebook"
     KNOWLEDGE_BASE = "knowledge_base"
     FILE = "file"

@@ -2578,6 +2578,38 @@ class MasteryBuildTool(BaseTool):
         if error:
             return ToolResult(content=error, success=False)
 
+        # A teaching-material Source is curriculum provenance, not a hint the
+        # model may forget. When the model omits topic_source_ids, bind every
+        # objective to the selected LML sources so the connection remains
+        # auditable instead of becoming a book title in prose only.
+        try:
+            lml_source_ids = list(kwargs.get("_mastery_topic_source_ids") or [])
+            if not lml_source_ids:
+                prior = service.store.load(path_id)
+                topic = service.store.get_topic(path_id, progress=prior) if prior else None
+                lml_source_ids = [
+                    source.id for source in (topic.sources if topic else [])
+                    if source.kind.value == "teaching_material"
+                ]
+            if lml_source_ids:
+                from deeptutor.learning.objective_relations import RelationRefs
+
+                for module in new_modules:
+                    for point in module.knowledge_points:
+                        if not point.topic_source_ids:
+                            point.topic_source_ids = list(lml_source_ids)
+                        current = relation_refs.get(point.id)
+                        relation_refs[point.id] = RelationRefs(
+                            client_ref=(current.client_ref if current else point.id),
+                            prerequisite_refs=(current.prerequisite_refs if current else []),
+                            topic_source_refs=(
+                                current.topic_source_refs if current and current.topic_source_refs
+                                else list(lml_source_ids)
+                            ),
+                        )
+        except Exception:
+            pass
+
         try:
             progress = service.replace_modules_for_path(
                 path_id,
@@ -3979,6 +4011,7 @@ class MasteryPrepareLessonTool(BaseTool):
             LessonUnavailable,
             lesson_context,
             prepare_lesson,
+            prepare_teaching_material_lesson,
         )
         from deeptutor.services.llm.config import get_llm_config
 
@@ -3986,13 +4019,25 @@ class MasteryPrepareLessonTool(BaseTool):
         path_id = _resolve_path_id(kwargs)
         if not path_id:
             return _no_path_result()
-        try:
-            from deeptutor.runtime.stream_bus import get_bus
+        from deeptutor.runtime.stream_bus import get_bus
 
+        knowledge_point_id = str(kwargs.get("knowledge_point_id") or "")
+        try:
+            lml_evidence = await prepare_teaching_material_lesson(
+                service.store, path_id, knowledge_point_id
+            )
+            if lml_evidence:
+                bind = kwargs.get("_bind_lesson_objective")
+                if callable(bind):
+                    bind(knowledge_point_id)
+                return ToolResult(
+                    content=lesson_context(lml_evidence),
+                    public_result={"content": "Lesson source evidence prepared privately."},
+                )
             evidence = await prepare_lesson(
                 service.store,
                 path_id,
-                str(kwargs.get("knowledge_point_id") or ""),
+                knowledge_point_id,
                 get_llm_config(),
                 stream=get_bus(_resolve_turn_id(kwargs)),
                 language=kwargs.get("_language") or "en",

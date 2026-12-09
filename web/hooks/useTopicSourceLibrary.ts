@@ -50,6 +50,11 @@ export interface SourceCandidate extends LearningOrigin {
    */
   kbName?: string
   path?: string
+  materialId?: string
+  chapter?: string
+  unitId?: string
+  subject?: string
+  sourceHash?: string
   parentKey?: string
 }
 
@@ -57,6 +62,8 @@ export interface SourceLibrary {
   books: SourceCandidate[]
   notebooks: SourceCandidate[]
   knowledgeBases: SourceCandidate[]
+  /** Formal Learning Material Library materials. */
+  teachingMaterials: SourceCandidate[]
   /** Past conversations — what the learner has already worked through. */
   chats: SourceCandidate[]
   /** Questions from every workspace, each carrying its origin. */
@@ -89,6 +96,7 @@ const EMPTY_LIBRARY: SourceLibrary = {
   books: [],
   notebooks: [],
   knowledgeBases: [],
+  teachingMaterials: [],
   chats: [],
   questionSets: [],
   drafts: [],
@@ -104,13 +112,14 @@ type SourceField =
   | 'books'
   | 'notebooks'
   | 'knowledgeBases'
+  | 'teachingMaterials'
   | 'chats'
   | 'questionSets'
   | 'drafts'
   | 'partners'
 
 /** The dashboard source-library endpoint kinds, in fetch order. */
-type SourceRequestKind = 'books' | 'notebooks' | 'knowledge' | 'chats' | 'practice' | 'drafts'
+type SourceRequestKind = 'books' | 'notebooks' | 'knowledge' | 'chats' | 'practice' | 'drafts' | 'teachingMaterials'
 
 const SOURCE_REQUEST_KINDS: SourceRequestKind[] = [
   'books',
@@ -119,12 +128,14 @@ const SOURCE_REQUEST_KINDS: SourceRequestKind[] = [
   'chats',
   'practice',
   'drafts',
+  'teachingMaterials',
 ]
 
 const KIND_FIELD: Record<SourceRequestKind, SourceField> = {
   books: 'books',
   notebooks: 'notebooks',
   knowledge: 'knowledgeBases',
+  teachingMaterials: 'teachingMaterials',
   chats: 'chats',
   practice: 'questionSets',
   drafts: 'drafts',
@@ -134,6 +145,7 @@ const SOURCE_FIELDS: SourceField[] = [
   'books',
   'notebooks',
   'knowledgeBases',
+  'teachingMaterials',
   'chats',
   'questionSets',
   'drafts',
@@ -242,6 +254,15 @@ export function useTopicSourceLibrary(tr: Translate) {
             ...candidate(row, 'cowriter', row.id, row.title),
             excerpt: String(row.preview || ''),
           }))
+        case 'teachingMaterials':
+          return items.map(row => ({
+            ...candidate(row, 'teaching_material', row.material_id, row.title),
+            detail: `${row.subject || ''} · ${row.eligible_unit_count ?? 0} eligible units`,
+            expandable: true,
+            materialId: String(row.material_id || ''),
+            subject: String(row.subject || ''),
+            sourceHash: String(row.source_hash || ''),
+          }))
       }
     }
 
@@ -266,7 +287,9 @@ export function useTopicSourceLibrary(tr: Translate) {
 
     const tasks: Promise<void>[] = SOURCE_REQUEST_KINDS.map(kind =>
       sourceRequest<{ items: Record<string, unknown>[]; unavailable_workspaces: string[]; total?: number }>(
-        `/api/dashboard/source-library/${kind}`
+        kind === 'teachingMaterials'
+          ? '/api/dashboard/source-library/teaching-materials'
+          : `/api/dashboard/source-library/${kind}`
       )
         .then(value => {
           if (disposed || (kind === 'practice' && questionVersion !== questionEpoch.current)) return
@@ -365,6 +388,7 @@ export function useTopicSourceLibrary(tr: Translate) {
         ...library.books,
         ...library.notebooks,
         ...library.knowledgeBases,
+        ...library.teachingMaterials,
         ...library.chats,
         ...Object.values(questionSeen),
         ...library.drafts,
@@ -384,6 +408,46 @@ async function fetchChildren(
   tr: Translate
 ): Promise<SourceCandidate[]> {
   const parentKey = candidate.key
+  if (candidate.kind === 'teaching_material') {
+    const materialId = candidate.materialId || candidate.sourceId
+    if (!candidate.chapter) {
+      const listed = await sourceRequest<{ items: { key: string; title: string; unit_count: number; pdf_page_start?: number; pdf_page_end?: number }[] }>(
+        `/api/dashboard/source-library/teaching-materials/${encodeURIComponent(materialId)}/chapters`
+      )
+      return listed.items.map(chapter => ({
+        key: JSON.stringify([candidate.content_workspace_id ?? '', 'teaching_material_chapter', materialId, chapter.key]),
+        kind: 'teaching_material' as const,
+        sourceId: materialId,
+        materialId,
+        chapter: chapter.key,
+        label: chapter.title,
+        detail: `${chapter.unit_count} units`,
+        available: true,
+        expandable: true,
+        parentKey,
+        content_workspace_id: candidate.content_workspace_id,
+        content_workspace_name: candidate.content_workspace_name,
+      }))
+    }
+    const params = new URLSearchParams({ chapter: candidate.chapter, limit: '200' })
+    const listed = await sourceRequest<{ items: { unit_id: string; title: string; pdf_page_start?: number; pdf_page_end?: number }[] }>(
+      `/api/dashboard/source-library/teaching-materials/${encodeURIComponent(materialId)}/units?${params}`
+    )
+    return listed.items.map(unit => ({
+      key: JSON.stringify([candidate.content_workspace_id ?? '', 'teaching_material_unit', materialId, unit.unit_id]),
+      kind: 'teaching_material' as const,
+      sourceId: materialId,
+      materialId,
+      chapter: candidate.chapter,
+      unitId: unit.unit_id,
+      label: unit.title || unit.unit_id,
+      detail: unit.pdf_page_start ? `PDF p.${unit.pdf_page_start}-${unit.pdf_page_end ?? unit.pdf_page_start}` : '',
+      available: true,
+      parentKey,
+      content_workspace_id: candidate.content_workspace_id,
+      content_workspace_name: candidate.content_workspace_name,
+    }))
+  }
   if (candidate.kind === 'knowledge_base') {
     const kbName = candidate.sourceId
     const { files: listed } = await sourceRequest<{
@@ -480,8 +544,19 @@ export function toggleSourceSelection(
     return next
   }
   next.add(key)
+  const byKey = new Map(candidates.map(candidate => [candidate.key, candidate]))
+  let ancestor = byKey.get(key)?.parentKey
+  while (ancestor) {
+    next.delete(ancestor)
+    ancestor = byKey.get(ancestor)?.parentKey
+  }
   for (const candidate of candidates) {
-    if (candidate.parentKey === key) next.delete(candidate.key)
+    if (candidate.parentKey === key) {
+      next.delete(candidate.key)
+      for (const grandchild of candidates) {
+        if (grandchild.parentKey === candidate.key) next.delete(grandchild.key)
+      }
+    }
   }
   return next
 }
@@ -499,6 +574,25 @@ export async function hydrateTopicSource(candidate: SourceCandidate): Promise<To
 
 async function hydrateSource(candidate: SourceCandidate): Promise<TopicSourceInput> {
   try {
+    if (candidate.kind === 'teaching_material') {
+      const materialId = candidate.materialId || candidate.sourceId
+      const selection = candidate.unitId ? 'units' : candidate.chapter ? 'chapters' : 'material'
+      return {
+        kind: 'teaching_material',
+        source_id: materialId,
+        label: candidate.label,
+        excerpt: (candidate.excerpt || candidate.detail || '').slice(0, 8_000),
+        available: candidate.available,
+        metadata: {
+          material_id: materialId,
+          subject: candidate.subject || '',
+          material_version: candidate.sourceHash || '',
+          selection,
+          chapter_keys: candidate.chapter ? [candidate.chapter] : [],
+          unit_ids: candidate.unitId ? [candidate.unitId] : [],
+        },
+      }
+    }
     if (candidate.kind === 'book') {
       const { spine } = await sourceRequest<{
         spine: { chapters: { title: string; learning_objectives: string[]; summary: string }[] }
