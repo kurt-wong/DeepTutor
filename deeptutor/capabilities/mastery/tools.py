@@ -109,6 +109,7 @@ MASTERY_TOOL_NAMES: tuple[str, ...] = (
     "mastery_paths",
     "mastery_switch",
     "mastery_leave",
+    "teaching_material_search",
 )
 
 _QUESTION_TYPES = ("choice", "short", "open")

@@ -51,14 +51,22 @@ class MasteryPromptAssembler(LoopPromptAssembler):
 
     def foundation_blocks(self, context: UnifiedContext) -> list[PromptBlock]:
         kind = normalize_mode(context.metadata.get("mastery_session_mode"))
-        return [
+        blocks = [
             PromptBlock("mastery_tutor", self._t("general")),
             PromptBlock("mastery_session_mode", self._t(f"session.{kind}")),
             PromptBlock("runtime_context", self._runtime_context_block()),
             PromptBlock("runtime_policy", self._t("runtime_policy")),
             PromptBlock("mastery_loop", self._t("loop.system")),
             PromptBlock("mastery_playbook", self._t("playbook")),
+            PromptBlock(
+                "teaching_material_library",
+                "教辅库检索：当 [Topic Materials] 为空、或现有材料不足以覆盖本目标涉及的学科知识点时，"
+                "必须先调用 `teaching_material_search`（query=具体知识点，subject=学科）检索已入库教辅；"
+                "有命中时必须用 [TM#] 引用书名/PDF页，不得只凭记忆生成大纲或讲解。"
+                "该工具只读 eligible units；没有命中就明确说明证据不足。",
+            ),
         ]
+        return blocks
 
 
 class MasteryLoopPipeline(AgenticLoopPipeline):
