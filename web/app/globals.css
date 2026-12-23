@@ -1660,3 +1660,70 @@ a[href^="#dt-locator-"]:hover {
   font-size: 16px;
   line-height: 1.5;
 }
+
+/* Notebook question-bank media: keep imported figures compact and centered
+   inside the question flow; clicking opens the full-resolution asset. */
+.notebook-media-md .notebook-asset-link,
+.notebook-option-md .notebook-asset-link,
+.notebook-explanation-md .notebook-asset-link {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0.5rem auto;
+  color: inherit;
+  text-decoration: none;
+  cursor: zoom-in;
+}
+
+.notebook-media-md img,
+.notebook-option-md img,
+.notebook-explanation-md img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  margin: 0.5rem auto;
+  object-fit: contain;
+}
+
+.notebook-media-md img {
+  max-height: 220px;
+}
+
+.notebook-option-md img {
+  max-height: 120px;
+  margin: 0.35rem 0 0.15rem;
+}
+
+.notebook-explanation-md img {
+  max-height: 240px;
+}
+
+.notebook-media-md .notebook-asset-link img,
+.notebook-option-md .notebook-asset-link img,
+.notebook-explanation-md .notebook-asset-link img {
+  margin: 0 auto;
+}
+
+.notebook-option-md .notebook-asset-link {
+  margin: 0.35rem 0 0.15rem;
+}
+
+.notebook-option-md .notebook-asset-link img {
+  margin: 0;
+}
+
+.notebook-media-md table .notebook-asset-link {
+  margin: 0.25rem auto;
+}
+
+.notebook-media-md table:has(img) {
+  min-width: 560px;
+}
+
+.notebook-media-md table .notebook-asset-link img,
+.notebook-media-md table img {
+  display: block;
+  max-height: 140px;
+  margin: 0.25rem auto;
+}

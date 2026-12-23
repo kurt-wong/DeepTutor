@@ -136,6 +136,11 @@ def list_llm_options(catalog: dict[str, Any]) -> dict[str, Any]:
             if context_window is not None:
                 option["context_window"] = context_window
             reasoning_effort = str(model.get("reasoning_effort") or "").strip().lower()
+            from deeptutor.services.llm.reasoning_params import forced_thinking_off_effort
+
+            forced_off = forced_thinking_off_effort(model_provider, model_value)
+            if forced_off:
+                reasoning_effort = forced_off
             if reasoning_effort:
                 option["reasoning_effort"] = reasoning_effort
             supported_levels = model.get("codex_supported_reasoning_levels")

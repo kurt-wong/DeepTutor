@@ -43,6 +43,20 @@ from .thread_attribution import BACKFILL_ATTEMPTED_KEY, TUTOR_SOURCE_KEY
 from .workspace_preferences import upgrade_workspace_preferences
 
 
+#: One session's messages in id order. Extracted so the query-plan contract test
+#: exercises the exact statement the store runs (see
+#: ``tests/services/test_sqlite_session_query_plan.py``).
+MESSAGES_FOR_SESSION_SQL = """
+SELECT m.id, m.session_id, m.role, m.content, m.capability,
+       m.events_json, m.attachments_json, m.metadata_json,
+       m.created_at, m.parent_message_id, t.id AS trace_turn_id
+FROM messages AS m
+LEFT JOIN turns AS t ON t.assistant_message_id = m.id
+WHERE m.session_id = ?
+ORDER BY m.id ASC
+"""
+
+
 def _json_dumps(value: Any) -> str:
     # default=str: a single non-serializable object inside an event payload
     # (e.g. a dataclass smuggled into tool args) must degrade to its repr,
@@ -308,6 +322,15 @@ class SQLiteSessionStore:
 
                 CREATE INDEX IF NOT EXISTS idx_messages_session_created
                     ON messages(session_id, created_at, id);
+                -- Session reads filter on session_id and order by id (the
+                -- rowid). idx_messages_parent(session_id, parent_message_id)
+                -- satisfies neither the order nor a covering scan, so the
+                -- planner fell back to "USE TEMP B-TREE FOR ORDER BY" — a temp
+                -- file the process may not be allowed to create, which surfaces
+                -- as "unable to open database file" even though the database is
+                -- fine. This index makes ORDER BY id free.
+                CREATE INDEX IF NOT EXISTS idx_messages_session_id
+                    ON messages(session_id, id);
                 -- ``idx_messages_parent`` is created after the
                 -- parent_message_id migration runs (see below). Putting it
                 -- in this script would fail on legacy DBs where the column
@@ -541,6 +564,12 @@ class SQLiteSessionStore:
 
             initialize_practice(conn)
             conn.commit()
+            # Keep planner statistics from going stale enough to pick an index
+            # that forces a temp sort. Cheap once the stats are current.
+            try:
+                conn.execute("PRAGMA optimize")
+            except sqlite3.OperationalError:
+                pass
 
     @staticmethod
     def _migrate_workspace_preferences(conn: sqlite3.Connection) -> int:
@@ -2757,18 +2786,7 @@ class SQLiteSessionStore:
 
     def _get_messages_sync(self, session_id: str) -> list[dict[str, Any]]:
         with self._connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT m.id, m.session_id, m.role, m.content, m.capability,
-                       m.events_json, m.attachments_json, m.metadata_json,
-                       m.created_at, m.parent_message_id, t.id AS trace_turn_id
-                FROM messages AS m
-                LEFT JOIN turns AS t ON t.assistant_message_id = m.id
-                WHERE m.session_id = ?
-                ORDER BY m.id ASC
-                """,
-                (session_id,),
-            ).fetchall()
+            rows = conn.execute(MESSAGES_FOR_SESSION_SQL, (session_id,)).fetchall()
             result: list[dict[str, Any]] = []
             for row in rows:
                 turn_id = row["trace_turn_id"]
@@ -3452,17 +3470,23 @@ class SQLiteSessionStore:
             is_correct = 1 if item.get("is_correct") else 0
             existing = conn.execute(
                 """
-                SELECT is_correct FROM notebook_entries
+                SELECT is_correct, score_trend FROM notebook_entries
                 WHERE origin_type = ? AND origin_ref = ?
                   AND turn_id = ? AND question_id = ?
                 """,
                 (origin_type, origin_ref, turn_id, question_id),
             ).fetchone()
             previous = bool(existing["is_correct"]) if existing is not None else None
-            if previous is None or previous == bool(is_correct):
-                score_trend = "new" if previous is None else "unchanged"
-            else:
+            if previous is None:
+                score_trend = "new"
+            elif previous != bool(is_correct):
                 score_trend = "improved" if is_correct else "declined"
+            elif item.get("preserve_score_trend") and existing is not None:
+                # Projection re-syncs of an unchanged outcome keep the last
+                # real score transition instead of flattening it to unchanged.
+                score_trend = str(existing["score_trend"] or "unchanged")
+            else:
+                score_trend = "unchanged"
             provenance = (
                 source,
                 str(item.get("material_id") or ""),
@@ -3563,6 +3587,14 @@ class SQLiteSessionStore:
     ) -> int:
         with self._connect() as conn:
             return self._upsert_notebook_entries_in_conn(conn, session_id, items)
+
+    def upsert_notebook_entries_sync(
+        self,
+        session_id: str | None,
+        items: list[dict[str, Any]],
+    ) -> int:
+        """Synchronous projection entry point for callers outside the event loop."""
+        return self._upsert_notebook_entries_sync(session_id, items)
 
     async def upsert_notebook_entries(
         self,

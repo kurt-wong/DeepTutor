@@ -173,22 +173,12 @@ def test_provider_native_off_reasoning_disables_thinking(provider: str, effort: 
 
 
 @pytest.mark.parametrize("binding", ["deepseek", "openai"])
-def test_deepseek_v4_flash_is_left_to_its_own_default(binding: str) -> None:
-    """We no longer switch flash's thinking off, on any binding.
-
-    It used to be disabled to dodge the mid-conversation ``reasoning_content
-    must be passed back`` 400 (#1058). What actually fixes that is echoing the
-    previous round's reasoning on the assistant turn that issued the tool calls
-    — see ``test_assistant_message_with_tool_calls_replays_reasoning_content``, which is the
-    test that guards #1058. Disabling thinking as well bought nothing and cost
-    every flash user their whole reasoning stream, so the request now says
-    nothing about thinking and the provider applies its own default (on).
-    """
+def test_deepseek_v4_flash_thinking_is_disabled(binding: str) -> None:
+    """Flash is the low-latency route: never spend the first token on a long CoT."""
     kwargs = _build_services_kwargs(binding, None, model="deepseek-v4-flash")
 
     assert "reasoning_effort" not in kwargs
-    assert "extra_body" not in kwargs
-
+    assert kwargs["extra_body"] == {"thinking": {"type": "disabled"}}
 
 def test_openai_binding_deepseek_v4_pro_enables_thinking_by_default() -> None:
     kwargs = _build_services_kwargs(

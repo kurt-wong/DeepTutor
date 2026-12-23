@@ -3532,6 +3532,8 @@
   "You stopped this round": "Bu turu durdurdunuz",
   "New discussion": "Yeni tartışma",
   "{{count}} messages": "{{count}} mesaj",
+  "{{count}} eligible units": "{{count}} kullanılabilir ünite",
+  "{{count}} units": "{{count}} ünite",
   "Ask a peer": "Başka bir partnere sor",
   "Who should respond to {{name}}?": "{{name}} adlı partnere kim cevap versin?",
   "Here is the point I just made: “{{excerpt}}”. What is your take on it?": "Az önce şu noktayı belirttim: “{{excerpt}}”. Bu konudaki görüşünüz nedir?",

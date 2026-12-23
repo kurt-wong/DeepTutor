@@ -52,6 +52,19 @@ def bind_workspace_tool_runtime(
     """Inject workspace paths and sandbox mounts from trusted turn context."""
 
     kwargs = dict(args)
+    # Never trust a private identity field supplied through tool arguments.
+    kwargs.pop("_sandbox_user_id", None)
+    if not sandbox_user_id:
+        try:
+            from deeptutor.multi_user.context import get_current_user_or_none
+
+            current_user = get_current_user_or_none()
+            if current_user is not None and current_user.id:
+                sandbox_user_id = str(current_user.id)
+        except Exception:
+            # No authenticated request context: leave empty so a multi-user
+            # runner deployment fails closed instead of guessing a user.
+            sandbox_user_id = ""
     workspace = context.runtime.workspace
     task_dir = Path(workspace.output_dir) if workspace is not None else fallback_task_dir
 

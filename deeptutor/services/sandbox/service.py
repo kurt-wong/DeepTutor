@@ -20,6 +20,7 @@ import logging
 from deeptutor.services.i18n import t
 from deeptutor.services.sandbox.backends import (
     BwrapBackend,
+    RunnerSidecarBackend,
     RestrictedSubprocessBackend,
     SandboxBackend,
 )
@@ -33,7 +34,20 @@ logger = logging.getLogger(__name__)
 class SandboxService:
     def __init__(self, settings: SandboxSettings | None = None) -> None:
         self._settings = settings or SandboxSettings.from_env()
-        self._backend: SandboxBackend | None = build_backend(self._settings)
+        # A per-user runner mapping is a routing policy, not a generic
+        # container scheduler.  When present, the single shared runner URL and
+        # bwrap/subprocess fallbacks are intentionally disabled: unknown users
+        # fail closed instead of silently sharing another user's workspace.
+        self._routed = bool(
+            self._settings.runner_urls_enabled
+            or self._settings.runner_urls_invalid
+            or self._settings.runner_urls
+        )
+        self._backend: SandboxBackend | None = (
+            None if self._routed else build_backend(self._settings)
+        )
+        self._user_backends: dict[str, RunnerSidecarBackend] = {}
+        self._user_health: dict[str, bool] = {}
         self._healthy: bool | None = None
         self._health_detail = ""
         self._health_lock = asyncio.Lock()
@@ -47,6 +61,8 @@ class SandboxService:
         return self._settings
 
     async def _ensure_healthy(self) -> bool:
+        if self._routed:
+            return False
         if self._backend is None:
             return False
         if self._healthy is not None:
@@ -66,6 +82,34 @@ class SandboxService:
                     )
                     await self._try_subprocess_fallback()
         return bool(self._healthy)
+
+    async def _ensure_user_healthy(self, user_id: str) -> tuple[bool, str]:
+        """Resolve a server-verified user id to its dedicated runner.
+
+        Missing/unknown users are rejected; there is no fallback to the
+        default user's workspace or to an unisolated subprocess.
+        """
+        if not self._routed:
+            healthy = await self._ensure_healthy()
+            return healthy, self._health_detail
+        if self._settings.runner_urls_invalid:
+            return False, "invalid DEEPTUTOR_SANDBOX_RUNNER_URLS configuration"
+        key = str(user_id or "").strip()
+        url = self._settings.runner_urls.get(key)
+        if not url:
+            return False, "no sandbox runner configured for this user"
+        if self._user_health.get(key):
+            return True, "runner reachable"
+        backend = self._user_backends.get(key)
+        if backend is None:
+            backend = RunnerSidecarBackend(url)
+            self._user_backends[key] = backend
+        try:
+            healthy, detail = await backend.health()
+        except Exception as exc:  # noqa: BLE001
+            healthy, detail = False, f"health check failed: {exc}"
+        self._user_health[key] = bool(healthy)
+        return bool(healthy), detail
 
     async def _try_subprocess_fallback(self) -> None:
         """Fall back to restricted subprocess when bwrap cannot run.
@@ -98,6 +142,12 @@ class SandboxService:
 
     async def isolation_level(self) -> IsolationLevel:
         """Effective isolation level (OFF when no healthy backend)."""
+        if self._routed:
+            return (
+                IsolationLevel.SYSTEM
+                if self._settings.runner_urls and not self._settings.runner_urls_invalid
+                else IsolationLevel.OFF
+            )
         if not await self._ensure_healthy() or self._backend is None:
             return IsolationLevel.OFF
         return self._backend.level
@@ -109,8 +159,17 @@ class SandboxService:
         """Run *request* for *user_id*, enforcing quota; never raises for
         command failure — only the sandbox/quota envelope is reported via
         :attr:`ExecResult.error`."""
-        if not await self._ensure_healthy() or self._backend is None:
-            return ExecResult(error=self._health_detail or t("sandbox.no_backend"))
+        if self._routed:
+            healthy, detail = await self._ensure_user_healthy(user_id)
+            if not healthy:
+                return ExecResult(error=detail or "sandbox runner unavailable for user")
+            backend: SandboxBackend | None = self._user_backends.get(str(user_id or "").strip())
+            if backend is None:
+                return ExecResult(error="sandbox runner unavailable for user")
+        else:
+            if not await self._ensure_healthy() or self._backend is None:
+                return ExecResult(error=self._health_detail or t("sandbox.no_backend"))
+            backend = self._backend
         # Backstop for the per-user exec grant: pipelines hide the exec tool
         # when the grant denies it, but any path that reaches the sandbox
         # directly still answers to the same policy.
@@ -126,7 +185,7 @@ class SandboxService:
         except QuotaExceeded as exc:
             return ExecResult(error=str(exc))
         async with lease:
-            return await self._backend.exec(request)
+            return await backend.exec(request)
 
 
 _service: SandboxService | None = None
@@ -155,7 +214,8 @@ def exec_capability_available(kind: str = "shell") -> bool:
     """
     if kind not in ("", "shell"):
         return False
-    return get_sandbox_service()._backend is not None
+    service = get_sandbox_service()
+    return service._backend is not None or bool(service.settings.runner_urls)
 
 
 __all__ = [

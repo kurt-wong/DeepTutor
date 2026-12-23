@@ -34,11 +34,11 @@ function readLocalToken(): string {
 export function compilerServerConfig(): CompilerServerConfig {
   return {
     baseUrl: (process.env.TSC_BASE_URL ?? "http://127.0.0.1:8820").replace(/\/+$/, ""),
-    lessonBaseUrl: (process.env.LESSON_BASE_URL ?? "http://127.0.0.1:8821").replace(/\/+$/, ""),
+    lessonBaseUrl: (process.env.LESSON_BASE_URL ?? "/lesson").replace(/\/+$/, ""),
     serviceToken: (process.env.TSC_SERVICE_TOKEN ?? "").trim() || readLocalToken(),
   };
 }
 
 export function publicCompilerBase(): string {
-  return (process.env.NEXT_PUBLIC_TSC_BASE ?? "http://127.0.0.1:8820").replace(/\/+$/, "");
+  return (process.env.NEXT_PUBLIC_TSC_BASE ?? "/tsc").replace(/\/+$/, "");
 }

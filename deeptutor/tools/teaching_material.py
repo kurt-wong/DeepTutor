@@ -20,12 +20,7 @@ def _db_url() -> str | None:
     url = os.environ.get("LEARNING_MATERIAL_DB_URL", "").strip()
     if url:
         return url.replace("postgresql+psycopg2://", "postgresql://", 1)
-    qcore = os.environ.get("QCORE_DATABASE_URL", "").strip()
-    if not qcore:
-        return None
-    qcore = qcore.replace("postgresql+psycopg2://", "postgresql://", 1)
-    base, _, _ = qcore.rpartition("/")
-    return f"{base}/qcore_dev_test"
+    return None
 
 
 def _terms(query: str) -> list[str]:

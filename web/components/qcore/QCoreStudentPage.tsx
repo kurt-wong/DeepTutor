@@ -1,16 +1,44 @@
 "use client";
 
-// QCORE-DEEPTUTOR-STUDENT-INTEGRATION-01 — Student 页面（只读展示）。
-// 展示 Question Core Student API 已允许学生消费的内容；结构保真（body/material/小问/图片/表格）。
-// B1 验收范围不含答案/解析内容可见性（当前 review_only，按策略隐藏）。
+// QCORE-DEEPTUTOR-STUDENT-INTEGRATION-01 — Student 页面（只读汇总）。
+// 只展示 Question Core 已发布题目的科目/年级/考试类型/试题类型汇总；
+// 不在此处逐题列出。需要核对单题时用 ?q=<questionId> 直接打开详情。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { QuestionContent } from "@/components/qcore/QCoreBlocks";
-import { fetchQuestionDetail, fetchQuestionList } from "@/lib/qcore-adapter/client";
+import { fetchQuestionDetail } from "@/lib/qcore-adapter/client";
+import qcoreSummaryJson from "@/lib/qcore-adapter/qcore-summary-current.json";
 import type {
-  QCoreListEntry,
   QCoreMappingReport,
   QCoreStudentQuestion,
 } from "@/lib/qcore-adapter/types";
+
+type QCoreSummary = {
+  generated_from: string;
+  generated_at: string;
+  total: number;
+  by_subject: Record<string, number>;
+  by_grade: Record<string, number>;
+  by_exam_type: Record<string, number>;
+  by_question_type: Record<string, number>;
+};
+
+const qcoreSummary = qcoreSummaryJson as QCoreSummary;
+
+const QUESTION_TYPE_LABELS: Record<string, string> = {
+  single_choice: "单选题",
+  multi_choice: "多选题",
+  fill_blank: "填空题",
+  short_answer: "简答题",
+  essay: "作文/解答题",
+  reading: "阅读题",
+  cloze: "完形填空",
+  grammar_fill: "语法填空",
+  seven_to_five: "七选五",
+};
+
+function questionTypeLabel(type: string): string {
+  return QUESTION_TYPE_LABELS[type] ?? type;
+}
 
 function QuestionDetail({ question }: { question: QCoreStudentQuestion }) {
   // 统一版式（Owner 2026-11-24）：材料 / 小问题干 / 选项一律走
@@ -30,8 +58,25 @@ function QuestionDetail({ question }: { question: QCoreStudentQuestion }) {
   );
 }
 
+function SummaryTable({ title, rows }: { title: string; rows: [string, number][] }) {
+  return (
+    <div className="rounded border p-3">
+      <div className="text-sm font-medium mb-2">{title}</div>
+      <table className="w-full text-xs">
+        <tbody>
+          {rows.map(([name, count]) => (
+            <tr key={name} className="border-b last:border-b-0">
+              <td className="py-1 pr-2">{name}</td>
+              <td className="py-1 text-right font-mono">{count.toLocaleString("zh-CN")}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export function QCoreStudentPage() {
-  const [list, setList] = useState<QCoreListEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [detail, setDetail] = useState<{ question: QCoreStudentQuestion; report: QCoreMappingReport } | null>(null);
   const [loadingId, setLoadingId] = useState<string | null>(null);
@@ -47,19 +92,6 @@ export function QCoreStudentPage() {
     return new URLSearchParams(window.location.search).get("q");
   });
 
-  const load = useCallback(async () => {
-    try {
-      setList(await fetchQuestionList(apiBase));
-      setError(null);
-    } catch (e) {
-      setError(String(e));
-    }
-  }, [apiBase]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
   const detailRef = useRef<HTMLDivElement | null>(null);
 
   const open = useCallback(async (id: string) => {
@@ -67,7 +99,7 @@ export function QCoreStudentPage() {
     try {
       setDetail(await fetchQuestionDetail(id, { apiBase }));
       setError(null);
-      // 详情渲染在列表上方，打开后滚回可视区（长列表下点击必见效）
+      // 详情渲染在汇总上方，打开后滚回可视区
       requestAnimationFrame(() => {
         detailRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
       });
@@ -95,8 +127,8 @@ export function QCoreStudentPage() {
       <h1 className="text-lg font-semibold mb-1">Question Core · 学生题目（只读）</h1>
       <p className="text-xs text-gray-500 mb-3">
         {apiBase
-          ? "数据源：隔离验收候选读取通道（含未发布/未完成候选，供 Owner 目视验收）；答案/解析按可见性保护，经逐题预览核对。"
-          : "数据源：Question Core Student API（已审核发布内容）；展示层只做 contract 映射，不做二次加工。"}
+          ? "汇总为正式 QCore 已发布题目快照；单题详情走隔离验收候选读取通道，答案/解析按可见性保护，经逐题预览核对。"
+          : "数据源：Question Core Student API（已审核发布内容）；此处仅展示汇总，年级/考试类型按来源文档元数据统计，未识别标为「未标注」。"}
       </p>
       <a
         href="/learning/qcore/teach"
@@ -105,11 +137,16 @@ export function QCoreStudentPage() {
         拍照讲题（OCR → QCore 匹配 → Interactive Lesson）
       </a>
       {error && <div className="text-sm text-red-600 border border-red-300 rounded p-2 mb-2">{error}</div>}
-      <div className="text-sm text-gray-700 mb-2">可消费题目：{list === null ? "加载中…" : list.length}</div>
+      <div className="text-sm text-gray-700 mb-1">
+        可消费题目：{qcoreSummary.total.toLocaleString("zh-CN")}
+        <span className="text-xs text-gray-400 ml-2">（统计快照 {qcoreSummary.generated_at}）</span>
+      </div>
       {detail && (
         <div ref={detailRef} className="mb-4">
           <div className="flex items-center justify-between mb-1">
-            <span className="text-xs text-gray-500">题目详情</span>
+            <span className="text-xs text-gray-500">
+              题目详情{loadingId ? "（加载中…）" : ""}
+            </span>
             <button
               type="button"
               onClick={() => setDetail(null)}
@@ -121,36 +158,17 @@ export function QCoreStudentPage() {
           <QuestionDetail question={detail.question} />
         </div>
       )}
-      <div className="space-y-0">
-        {(list ?? []).map((q) => (
-          <button
-            key={q.questionId}
-            onClick={() => void open(q.questionId)}
-            className="w-full text-left border-b px-1 py-2 hover:bg-muted/40"
-          >
-            <span className="font-medium">{q.printedNumber ?? q.questionId.slice(0, 8)}</span>
-            <span className="text-xs text-gray-500 ml-2">{q.questionType}</span>
-            {q.sourceDocumentId && (
-              <span className="text-xs text-gray-500 ml-2">{q.sourceDocumentId}</span>
-            )}
-            {q.admissionReview && (
-              <span
-                className={`text-xs ml-2 rounded px-1.5 py-0.5 ${
-                  q.admissionReview === "approved"
-                    ? "bg-muted text-foreground"
-                    : "bg-muted text-muted-foreground"
-                }`}
-              >
-                {q.admissionReview}
-                {q.admissionCompleteness && q.admissionCompleteness !== "complete"
-                  ? ` · ${q.admissionCompleteness}（候选，非正式可发布）`
-                  : ""}
-              </span>
-            )}
-            <span className="text-xs text-gray-400 ml-2 font-mono">{q.questionId.slice(0, 8)}</span>
-            {loadingId === q.questionId && <span className="text-xs ml-2">加载中…</span>}
-          </button>
-        ))}
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <SummaryTable title="科目" rows={Object.entries(qcoreSummary.by_subject)} />
+        <SummaryTable title="年级" rows={Object.entries(qcoreSummary.by_grade)} />
+        <SummaryTable title="考试类型" rows={Object.entries(qcoreSummary.by_exam_type)} />
+        <SummaryTable
+          title="试题类型"
+          rows={Object.entries(qcoreSummary.by_question_type).map(([type, count]) => [
+            questionTypeLabel(type),
+            count,
+          ])}
+        />
       </div>
       </div>
     </div>

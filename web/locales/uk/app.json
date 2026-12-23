@@ -3442,6 +3442,8 @@
   "You stopped this round": "Ви зупинили цей раунд",
   "New discussion": "Нове обговорення",
   "{{count}} messages": "{{count}} повідомлень",
+  "{{count}} eligible units": "{{count}} доступних модулів",
+  "{{count}} units": "{{count}} модулів",
   "Ask a peer": "Запитати колегу",
   "Who should respond to {{name}}?": "Хто має відповісти {{name}}?",
   "Here is the point I just made: “{{excerpt}}”. What is your take on it?": "Ось тезу, яку я щойно висловив(-ла): «{{excerpt}}». Що ви про це думаєте?",

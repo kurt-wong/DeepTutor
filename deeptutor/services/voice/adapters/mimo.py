@@ -11,8 +11,14 @@ import binascii
 import httpx
 
 from deeptutor.services.voice.adapters.openai_compat import _join_api_path, _raise_for_provider
-from deeptutor.services.voice.base import BaseTTSAdapter, VoiceProviderError, build_auth_headers
-from deeptutor.services.voice.config import TTSConfig
+from deeptutor.services.voice.audio import normalize_wav
+from deeptutor.services.voice.base import (
+    BaseSTTAdapter,
+    BaseTTSAdapter,
+    VoiceProviderError,
+    build_auth_headers,
+)
+from deeptutor.services.voice.config import STTConfig, TTSConfig
 
 
 class MiMoTTSAdapter(BaseTTSAdapter):
@@ -65,3 +71,78 @@ class MiMoTTSAdapter(BaseTTSAdapter):
             raise VoiceProviderError("MiMo TTS returned empty audio.")
         content_type = "audio/wav" if audio_format == "wav" else "audio/pcm;rate=24000;channels=1"
         return audio, content_type
+
+
+#: MiMo speech recognition accepts ``auto``, ``zh`` and ``en`` only.
+_ASR_LANGUAGES = {"auto", "zh", "en"}
+#: The API caps the base64 payload at 10 MB; keep the WAV well below that.
+_MAX_WAV_BYTES = 7_000_000
+
+
+class MiMoSTTAdapter(BaseSTTAdapter):
+    """Recognise speech through MiMo's chat-completions audio-input protocol.
+
+    MiMo has no ``/audio/transcriptions`` endpoint: ASR and TTS share
+    ``POST /v1/chat/completions``. The browser records WebM/Opus, which MiMo
+    does not accept, so the clip is normalised to 16 kHz mono WAV first.
+    """
+
+    async def transcribe(
+        self,
+        audio: bytes,
+        config: STTConfig,
+        *,
+        filename: str = "audio.webm",
+        content_type: str = "application/octet-stream",
+    ) -> str:
+        """Return the recognised transcript."""
+        if not audio:
+            raise VoiceProviderError("MiMo speech recognition received an empty recording.")
+        wav = await normalize_wav(audio)
+        if len(wav) > _MAX_WAV_BYTES:
+            raise VoiceProviderError(
+                "This recording is too long for MiMo speech recognition. Keep it under four minutes."
+            )
+        language = (config.language or "auto").strip().lower()
+        if language not in _ASR_LANGUAGES:
+            language = "auto"
+        payload = {
+            "model": config.model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "input_audio",
+                            "input_audio": {
+                                "data": "data:audio/wav;base64,"
+                                + base64.b64encode(wav).decode("ascii")
+                            },
+                        }
+                    ],
+                }
+            ],
+            "asr_options": {"language": language},
+        }
+        headers = {
+            "Content-Type": "application/json",
+            **build_auth_headers(config.auth_style, config.api_key),
+            **config.extra_headers,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=config.request_timeout) as client:
+                response = await client.post(
+                    _join_api_path(config.base_url, "chat/completions"),
+                    headers=headers,
+                    json=payload,
+                )
+        except httpx.HTTPError as exc:
+            raise VoiceProviderError("MiMo speech recognition connection failed or timed out.") from exc
+        _raise_for_provider(response, "MiMo speech recognition")
+        try:
+            text = response.json()["choices"][0]["message"]["content"]
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            raise VoiceProviderError(
+                "MiMo speech recognition returned a malformed response."
+            ) from exc
+        return str(text or "").strip()

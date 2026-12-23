@@ -23,18 +23,21 @@ from deeptutor.services.llm.provider_core.base import LLMResponse, ToolCallReque
 from deeptutor.services.llm.request_compat import is_transient_transport_error
 
 
-def test_agentic_kwargs_leave_deepseek_flash_thinking_to_the_provider() -> None:
-    """Flash is no longer switched off — see ``_THINKING_DISABLED_BY_DEFAULT_MODELS``."""
+@pytest.mark.parametrize("model", ["deepseek-flash", "deepseek-v4-flash"])
+@pytest.mark.parametrize("effort", [None, "medium", "high"])
+def test_agentic_kwargs_force_deepseek_flash_thinking_off(model, effort) -> None:
+    """Flash is the low-latency route and must not emit a long hidden CoT."""
     kwargs = build_completion_kwargs(
         temperature=0.7,
-        model="deepseek-v4-flash",
+        model=model,
         max_tokens=1024,
         binding="deepseek",
+        reasoning_effort=effort,
     )
 
     assert kwargs["max_tokens"] == 1024
     assert "reasoning_effort" not in kwargs
-    assert "extra_body" not in kwargs
+    assert kwargs["extra_body"] == {"thinking": {"type": "disabled"}}
 
 
 def test_agentic_kwargs_enable_deepseek_pro_thinking_by_default() -> None:

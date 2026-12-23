@@ -257,7 +257,11 @@ export function useTopicSourceLibrary(tr: Translate) {
         case 'teachingMaterials':
           return items.map(row => ({
             ...candidate(row, 'teaching_material', row.material_id, row.title),
-            detail: `${row.subject || ''} · ${row.eligible_unit_count ?? 0} eligible units`,
+            detail: `${row.subject || ''} · ${tr(
+              '{{count}} 个可用单元',
+              '{{count}} eligible units',
+              { count: Number(row.eligible_unit_count ?? 0) }
+            )}`,
             expandable: true,
             materialId: String(row.material_id || ''),
             subject: String(row.subject || ''),
@@ -285,12 +289,30 @@ export function useTopicSourceLibrary(tr: Translate) {
       })
     }
 
+    // The LML is paged server-side (200 rows per page, `total` is the page
+    // length). The picker lists the whole library and filters it here, so keep
+    // reading pages until a short one arrives instead of showing page one.
+    const readLibrary = async (
+      kind: SourceRequestKind
+    ): Promise<{ items: Record<string, unknown>[]; unavailable_workspaces: string[]; total?: number }> => {
+      if (kind !== 'teachingMaterials') {
+        return sourceRequest(`/api/dashboard/source-library/${kind}`)
+      }
+      const items: Record<string, unknown>[] = []
+      let offset = 0
+      for (let page = 0; page < 10; page += 1) {
+        const listed = await sourceRequest<{ items: Record<string, unknown>[] }>(
+          `/api/dashboard/source-library/teaching-materials?limit=200&offset=${offset}`
+        )
+        items.push(...listed.items)
+        if (listed.items.length < 200) break
+        offset = items.length
+      }
+      return { items, unavailable_workspaces: [], total: items.length }
+    }
+
     const tasks: Promise<void>[] = SOURCE_REQUEST_KINDS.map(kind =>
-      sourceRequest<{ items: Record<string, unknown>[]; unavailable_workspaces: string[]; total?: number }>(
-        kind === 'teachingMaterials'
-          ? '/api/dashboard/source-library/teaching-materials'
-          : `/api/dashboard/source-library/${kind}`
-      )
+      readLibrary(kind)
         .then(value => {
           if (disposed || (kind === 'practice' && questionVersion !== questionEpoch.current)) return
           const rows = mapRows(kind, value.items)
@@ -421,7 +443,9 @@ async function fetchChildren(
         materialId,
         chapter: chapter.key,
         label: chapter.title,
-        detail: `${chapter.unit_count} units`,
+        detail: tr('{{count}} 个单元', '{{count}} units', {
+          count: chapter.unit_count,
+        }),
         available: true,
         expandable: true,
         parentKey,

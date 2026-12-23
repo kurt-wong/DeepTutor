@@ -491,6 +491,12 @@ TTS_PROVIDERS: dict[str, VoiceProviderSpec] = {
 }
 
 STT_PROVIDERS: dict[str, VoiceProviderSpec] = {
+    "xiaomi_mimo": VoiceProviderSpec(
+        label="Xiaomi MiMo",
+        default_api_base="https://api.xiaomimimo.com/v1",
+        adapter="mimo_stt",
+        default_model="mimo-v2.5-asr",
+    ),
     "volcengine_speech": VoiceProviderSpec(
         label="Volcengine Speech (Doubao)",
         default_api_base="https://openspeech.bytedance.com/api/v3",
@@ -1019,6 +1025,13 @@ def resolve_llm_runtime_config(
     # no override is present, preserving today's behavior.
     if selection is not None and selection.reasoning_effort:
         reasoning_effort = selection.reasoning_effort
+    # Local import: importing the llm package from here at module import time
+    # would cycle through llm.config -> services.config -> provider_runtime.
+    from deeptutor.services.llm.reasoning_params import forced_thinking_off_effort
+
+    forced_off = forced_thinking_off_effort(binding_hint, resolved_model)
+    if forced_off:
+        reasoning_effort = forced_off
     active_extra_headers = _to_headers((profile or {}).get("extra_headers"))
     context_window = _coerce_optional_int((model or {}).get("context_window"))
     if context_window is None:

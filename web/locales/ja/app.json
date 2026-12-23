@@ -3531,6 +3531,8 @@
   "You stopped this round": "このラウンドを停止しました",
   "New discussion": "新しい議論",
   "{{count}} messages": "{{count}}件のメッセージ",
+  "{{count}} eligible units": "{{count}} 個の利用可能な単元",
+  "{{count}} units": "{{count}} 単元",
   "Ask a peer": "他のパートナーに質問",
   "Who should respond to {{name}}?": "{{name}}に誰が応答しますか？",
   "Here is the point I just made: “{{excerpt}}”. What is your take on it?": "今述べた点はこちらです：「{{excerpt}}」。これについてどう思いますか？",

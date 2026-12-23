@@ -116,6 +116,16 @@ async def lifespan(app: FastAPI):
     logger.info("Application startup")
     app.state.ready = False
 
+    # Pin a verified SQLite temp directory before anything opens a database.
+    # SQLite temp storage is separate from the business database: a statement
+    # that needs a temp B-tree fails with "unable to open database file" when
+    # the process cannot create one, which is how GET /api/sessions/<id> broke
+    # on 2026-12-12. Both candidates unusable = explicit startup failure, not a
+    # service that looks healthy and cannot load a conversation.
+    from deeptutor.services.sqlite_runtime import startup_ensure
+
+    startup_ensure()
+
     # Validate configuration consistency
     validate_tool_consistency()
 
@@ -538,21 +548,44 @@ async def root():
 
 @app.get("/health/live")
 async def health_live():
+    """Liveness only: the event loop answers. No database work here."""
     return {"status": "alive"}
 
 
 @app.get("/health", include_in_schema=False)
 @app.get("/health/ready")
+@app.get("/api/health", include_in_schema=False)
 async def health_ready(request: Request):
+    """Readiness: can this process actually open a conversation?
+
+    A process can be alive and still fail every session load (2026-12-12), so
+    this reports the real session-store probes. Results are cached and debounced
+    by ``sqlite_health.ReadinessProbe``; one flaky disk probe cannot flip the
+    service. ``/api/health`` is the same answer under the path external
+    consumers use against the API base.
+    """
     if not bool(getattr(request.app.state, "ready", False)):
-        return JSONResponse(status_code=503, content={"status": "not_ready"})
+        return JSONResponse(
+            status_code=503,
+            content={"status": "not_ready", "ready": False, "reason": "application_starting"},
+        )
     container = getattr(request.app.state, "application_container", None)
     if container is None or not await container.coordinator.health():
         return JSONResponse(
             status_code=503,
-            content={"status": "not_ready", "reason": "coordination_unavailable"},
+            content={
+                "status": "not_ready",
+                "ready": False,
+                "reason": "coordination_unavailable",
+            },
         )
-    return {"status": "ready"}
+    from deeptutor.services.sqlite_health import get_readiness_probe
+
+    snapshot = await get_readiness_probe().check()
+    payload = snapshot.as_dict()
+    if not snapshot.ready:
+        return JSONResponse(status_code=503, content=payload)
+    return payload
 
 
 if __name__ == "__main__":

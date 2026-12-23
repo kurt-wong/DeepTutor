@@ -90,6 +90,8 @@ export interface QCoreListEntry {
   printedNumber: string | null;
   section: string | null;
   questionType: string;
+  /** 科目（QCore Student API 列表里的 subject；旧接口无此字段时为 undefined） */
+  subject?: string | null;
   /** PBA-R1：验收候选元数据（正式 Student API 列表不带，候选通道带）。 */
   admissionReview?: string | null;
   admissionCompleteness?: string | null;

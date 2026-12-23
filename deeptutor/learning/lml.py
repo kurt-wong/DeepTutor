@@ -3,9 +3,8 @@
 
 The LML is the single source of truth for teaching materials.  This module
 never writes it, never copies it into a DeepTutor knowledge base, and never
-changes eligibility/trust.  All reads require `LEARNING_MATERIAL_DB_URL`
-(or a `QCORE_DATABASE_URL` from which the isolated `qcore_dev_test` database
-is derived).
+changes eligibility/trust.  All reads require `LEARNING_MATERIAL_DB_URL`;
+DeepTutor does not hold a QCore database connection.
 """
 from __future__ import annotations
 
@@ -120,19 +119,14 @@ def _normalize_url(url: str) -> str:
 
 
 def database_url() -> str:
-    """Return the configured LML URL; derive it locally when possible.
+    """Return the configured LML URL.
 
-    The fallback only changes the database name of an existing QCore URL, so
-    no password is duplicated in configuration.
+    DeepTutor must never derive a database URL from the QCore connection:
+    QCore owns its database and exposes only its API to DeepTutor.
     """
     explicit = os.environ.get("LEARNING_MATERIAL_DB_URL", "").strip()
     if explicit:
         return _normalize_url(explicit)
-    qcore = os.environ.get("QCORE_DATABASE_URL", "").strip()
-    if qcore:
-        normalized = _normalize_url(qcore)
-        base, _, _ = normalized.rpartition("/")
-        return f"{base}/qcore_dev_test"
     raise LMLUnavailable("LEARNING_MATERIAL_DB_URL is not configured")
 
 

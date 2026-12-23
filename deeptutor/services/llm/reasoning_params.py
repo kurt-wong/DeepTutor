@@ -49,7 +49,16 @@ _MINIMAL_NOT_OFF_PATTERNS: dict[str, tuple[str, ...]] = {
 }
 _CUSTOM_MODEL_THINKING_STYLES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("qwen3", "qwen-3", "qwq", "qwen-plus"), "enable_thinking"),
-    (("deepseek-v4-pro", "deepseek-reasoner", "deepseek-r1"), "thinking_type"),
+    (
+        (
+            "deepseek-v4-pro",
+            "deepseek-flash",
+            "deepseek-v4-flash",
+            "deepseek-reasoner",
+            "deepseek-r1",
+        ),
+        "thinking_type",
+    ),
 )
 # Models we send an explicit "thinking off" to, by model substring and by
 # (provider, model) pair. Both are deliberately EMPTY.
@@ -66,6 +75,22 @@ _CUSTOM_MODEL_THINKING_STYLES: tuple[tuple[tuple[str, ...], str], ...] = (
 # thinking on — not to work around a payload we control.
 _THINKING_DISABLED_BY_DEFAULT_MODELS: tuple[str, ...] = ()
 _THINKING_DISABLED_BY_DEFAULT: tuple[tuple[str, str], ...] = ()
+
+# Flash models are the low-latency route. Their saved model profile may still
+# carry a reasoning default from an older catalog, and a per-conversation
+# override must not make interactive chat wait through a long hidden CoT
+# before the first visible content token. Force the provider's thinking-off
+# control for these model ids regardless of the configured effort.
+_FORCE_THINKING_OFF_MODEL_PATTERNS: tuple[str, ...] = (
+    "deepseek-flash",
+    "deepseek-v4-flash",
+)
+
+
+def forced_thinking_off_effort(provider: str | None, model: str | None) -> str | None:
+    """Return the effort to force on low-latency models that must skip CoT."""
+    _ = provider
+    return "none" if _matches(model or "", _FORCE_THINKING_OFF_MODEL_PATTERNS) else None
 
 
 def minimax_reasoning_kwargs(
@@ -186,6 +211,9 @@ def build_openai_compatible_reasoning_kwargs(
     """
     provider_name = _spec_name(spec, binding)
     model_name = model or ""
+    forced_off = forced_thinking_off_effort(provider_name, model_name)
+    if forced_off:
+        reasoning_effort = forced_off
     if provider_name == "minimax":
         minimax = minimax_reasoning_kwargs(model_name, (reasoning_effort or "").strip().lower())
         if minimax is not None:
@@ -279,4 +307,5 @@ __all__ = [
     "RETRY_REASONING_EFFORT",
     "build_openai_compatible_reasoning_kwargs",
     "default_reasoning_effort_for",
+    "forced_thinking_off_effort",
 ]

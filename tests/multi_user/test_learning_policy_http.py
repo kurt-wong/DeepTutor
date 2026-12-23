@@ -285,7 +285,11 @@ def test_learning_home_only_reads_granted_surfaces(learner_client, monkeypatch, 
         assert bool(response.json()["sources"][kind]) == (surface in surfaces)
     assert set(calls) == set(surfaces)
     assert client.get("/api/dashboard/recent").status_code == 403
-    assert client.get("/api/dashboard/source-library/chats").status_code == 403
+    # The source library is the books surface, so only a learner granted books
+    # may open it. The picker reads the learner's own rows, not the dashboard.
+    assert client.get("/api/dashboard/source-library/chats").status_code == (
+        200 if "books" in surfaces else 403
+    )
     assert client.get("/api/dashboard/learning-index-private").status_code == 403
 
 
@@ -326,3 +330,26 @@ def test_mastery_library_obeys_chat_surface(learner_client, monkeypatch, surface
     response = client.get("/api/dashboard/learning-library/mastery")
     assert response.status_code == expected, response.text
     assert bool(calls) == (expected == 200)
+
+
+@pytest.mark.parametrize("surfaces,expected", [(["chat"], 200), (["reading"], 403)])
+def test_teaching_material_picker_obeys_chat_surface(
+    learner_client, monkeypatch, surfaces, expected
+):
+    """The mastery picker lists the LML, which mastery already searches."""
+    from deeptutor.learning import lml
+
+    client, learner, _current_user, _tmp_path = learner_client
+    _save_learner_grant(learner["id"], "assigned", allowed_surfaces=surfaces)
+    calls = []
+
+    def list_materials(**_kwargs):
+        calls.append(True)
+        return []
+
+    monkeypatch.setattr(lml, "list_materials", list_materials)
+    response = client.get("/api/dashboard/source-library/teaching-materials")
+    assert response.status_code == expected, response.text
+    assert bool(calls) == (expected == 200)
+    # The books-gated tabs of the same picker stay closed to a chat learner.
+    assert client.get("/api/dashboard/source-library/books").status_code == 403

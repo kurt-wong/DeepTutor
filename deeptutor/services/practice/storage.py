@@ -58,9 +58,11 @@ def initialize_practice(conn: sqlite3.Connection) -> None:
             created_at REAL NOT NULL,
             result_json TEXT
         );
-        CREATE TRIGGER IF NOT EXISTS practice_capture_insert
+        DROP TRIGGER IF EXISTS practice_capture_insert;
+        CREATE TRIGGER practice_capture_insert
         AFTER INSERT ON notebook_entries
-        WHEN NEW.is_correct = 0 AND COALESCE(NEW.result, '') != 'ungraded'
+        WHEN NEW.is_correct = 0
+            AND COALESCE(NEW.result, '') NOT IN ('ungraded', 'voided')
         BEGIN
             INSERT INTO practice_review_state(entry_id, first_wrong_at, due_at)
             SELECT NEW.id, NEW.created_at, NEW.created_at + 86400
@@ -75,17 +77,25 @@ def initialize_practice(conn: sqlite3.Connection) -> None:
         DROP TRIGGER IF EXISTS practice_capture_update;
         CREATE TRIGGER practice_capture_update
         AFTER UPDATE OF is_correct, result ON notebook_entries
-        WHEN NEW.is_correct = 0 AND COALESCE(NEW.result, '') != 'ungraded'
         BEGIN
             INSERT INTO practice_review_state(entry_id, first_wrong_at, due_at)
             SELECT NEW.id, NEW.updated_at, NEW.updated_at + 86400
-            WHERE NOT EXISTS(SELECT 1 FROM practice_review_state WHERE entry_id=NEW.id);
+            WHERE NEW.is_correct = 0
+                AND COALESCE(NEW.result, '') NOT IN ('ungraded', 'voided')
+                AND NOT EXISTS(SELECT 1 FROM practice_review_state WHERE entry_id=NEW.id);
             UPDATE practice_review_state SET
                 first_wrong_at = CASE WHEN is_mistake=0 THEN NEW.updated_at ELSE first_wrong_at END,
                 is_mistake = 1,
                 due_at = NEW.updated_at + 86400, interval_days = 1, streak = 0,
                 version = version + 1
-            WHERE entry_id = NEW.id AND (OLD.is_correct = 1 OR OLD.result = 'ungraded');
+            WHERE entry_id = NEW.id
+                AND NEW.is_correct = 0
+                AND COALESCE(NEW.result, '') NOT IN ('ungraded', 'voided')
+                AND (OLD.is_correct = 1 OR COALESCE(OLD.result, '') IN ('ungraded', 'voided'));
+            UPDATE practice_review_state SET is_mistake = 0, version = version + 1
+            WHERE entry_id = NEW.id
+                AND is_mistake = 1
+                AND (NEW.is_correct = 1 OR COALESCE(NEW.result, '') IN ('ungraded', 'voided'));
         END;
     """)
     if not existing:

@@ -3530,6 +3530,8 @@
   "You stopped this round": "Bạn đã dừng vòng này",
   "New discussion": "Thảo luận mới",
   "{{count}} messages": "{{count}} tin nhắn",
+  "{{count}} eligible units": "{{count}} đơn vị khả dụng",
+  "{{count}} units": "{{count}} đơn vị",
   "Ask a peer": "Hỏi một Bạn đồng hành khác",
   "Who should respond to {{name}}?": "Ai nên phản hồi {{name}}?",
   "Here is the point I just made: “{{excerpt}}”. What is your take on it?": "Đây là ý tôi vừa nêu: “{{excerpt}}”. Bạn nghĩ sao về nó?",

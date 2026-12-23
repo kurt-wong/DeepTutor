@@ -1,7 +1,7 @@
 'use client'
 
 import Markdown from '@/components/common/MarkdownRenderer'
-import { practiceMarkdown } from '@/lib/practice-content'
+import { hasHtmlTable, practiceMarkdown } from '@/lib/practice-content'
 import { randomUuid } from '@/lib/random-uuid'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -533,8 +533,8 @@ function PracticeTurn({
             <Markdown
               learningTextSize={16}
               content={practiceMarkdown(entry.question)}
-              allowHtml={false}
-              className="[overflow-wrap:anywhere] [&_pre]:max-w-full [&_pre]:overflow-x-auto"
+              allowHtml={hasHtmlTable(entry.question)}
+              className="notebook-media-md [overflow-wrap:anywhere] [&_pre]:max-w-full [&_pre]:overflow-x-auto"
             />
           </div>
           {multi && (
@@ -571,7 +571,12 @@ function PracticeTurn({
                     />
                     <span className="font-semibold">{key}</span>
                     <div className="min-w-0">
-                      <Markdown learningTextSize={16} content={practiceMarkdown(text)} allowHtml={false} />
+                      <Markdown
+                        learningTextSize={16}
+                        content={practiceMarkdown(text)}
+                        allowHtml={hasHtmlTable(text)}
+                        className="notebook-option-md"
+                      />
                     </div>
                   </label>
                 )
@@ -637,10 +642,15 @@ function PracticeTurn({
                         'No reference answer was saved. Use the original source to check your work.'
                       )
                     }
+                    className="notebook-media-md"
                   />
                   {entry.explanation && (
                     <div className="mt-3 border-t border-border pt-3">
-                      <Markdown learningTextSize={16} content={entry.explanation} />
+                      <Markdown
+                        learningTextSize={16}
+                        content={entry.explanation}
+                        className="notebook-explanation-md"
+                      />
                     </div>
                   )}
                 </div>

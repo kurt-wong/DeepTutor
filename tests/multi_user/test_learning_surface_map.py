@@ -32,6 +32,18 @@ from deeptutor.api.routers.auth import _learning_surface_for_path
         ("/api/books/bk_123", "GET", "books"),
         ("/api/books/quiz-attempt", "POST", "books"),
         ("/api/dashboard/learning-library/books", "GET", "books"),
+        # The mastery source picker reads the Learning Material Library, which
+        # mastery (a chat capability) already searches. Chat learners must be
+        # able to open the teaching-material tabs; the rest of the picker stays
+        # behind the books surface.
+        ("/api/dashboard/source-library/teaching-materials", "GET", "chat"),
+        (
+            "/api/dashboard/source-library/teaching-materials/lm-1/chapters",
+            "GET",
+            "chat",
+        ),
+        ("/api/dashboard/source-library/books", "GET", "books"),
+        ("/api/dashboard/source-library/notebooks", "GET", "books"),
         ("/api/books-private", "GET", ""),
         ("/api/chat/sessions", "GET", "chat"),
         ("/api/question/generate", "POST", "chat"),
@@ -50,8 +62,10 @@ from deeptutor.api.routers.auth import _learning_surface_for_path
         ("/api/knowledge-bases", "POST", ""),
         ("/api/knowledge-bases/kb1/upload", "POST", ""),
         ("/api/knowledge-bases/kb1/files/a.pdf", "DELETE", ""),
-        # Everything else still default-denies.
-        ("/api/settings", "GET", ""),
+        # Everything else still default-denies. The learner-safe settings read
+        # is the one exception: its handler returns only `ui` (never the catalog
+        # or provider keys), so the learner shell can hydrate its preferences.
+        ("/api/settings", "GET", "chat"),
         # Model choice for a chat turn. Not a prefix: other settings stay denied.
         ("/api/settings/llm-options", "GET", "chat"),
         ("/api/settings/llm-options", "POST", ""),
@@ -683,8 +697,16 @@ def test_display_presentation_read_allows_chat_and_reading_learners_without_cros
         response = client.get("/api/settings/display", headers=headers[name])
         assert response.status_code == 200, response.text
         assert response.json() == expected[name]
+        # The learner-safe settings read belongs to the chat surface: the chat
+        # learner gets the shared UI preferences and nothing else (no catalog,
+        # providers, or provider keys); the reading-only learner stays denied.
+        shell = client.get("/api/settings", headers=headers[name])
+        if name == "alice":
+            assert shell.status_code == 200, shell.text
+            assert set(shell.json()) == {"ui"}
+        else:
+            assert shell.status_code == 403
         for method, path in [
-            ("GET", "/api/settings"),
             ("GET", "/api/settings/network"),
             ("POST", "/api/settings/apply"),
         ]:

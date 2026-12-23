@@ -227,6 +227,12 @@ class PathService:
         if len(parts) >= 4 and parts[:3] == ("workspace", "chat", "_detached_exec"):
             return candidate
 
+        # Question-bank / Notebook image assets projected from the original
+        # paper manifests. Only generated image files live here; the existing
+        # authenticated output route serves them.
+        if len(parts) >= 3 and parts[:3] == ("workspace", "notebook", "assets"):
+            return candidate
+
         return None
 
     def is_public_output_path(self, path: str | Path) -> bool:

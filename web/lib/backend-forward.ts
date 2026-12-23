@@ -9,6 +9,7 @@ const UNTRUSTED_FORWARD_HEADERS = [
   "x-forwarded-for",
   "x-forwarded-port",
   "x-forwarded-server",
+  "x-aitutor-client-ip",
   "x-real-ip",
   "x-client-ip",
   "x-host",
@@ -24,6 +25,9 @@ export function prepareBackendForwardHeaders(
   // and source deployments. The HTTP Host header carries the requested
   // frontend host through Next's proxy, including when TLS ends upstream.
   const frontendHost = source.get("host");
+  // Gateway-owned header: nginx overwrites it with $remote_addr, and the
+  // Next listener is internal-only. Never forward an arbitrary raw XFF.
+  const trustedClientIp = source.get("x-aitutor-client-ip")?.split(",")[0]?.trim();
   const headers = new Headers(source);
   const connectionTokens = (headers.get("connection") || "")
     .split(",")
@@ -45,5 +49,6 @@ export function prepareBackendForwardHeaders(
     headers.set("upgrade", "websocket");
   }
   if (frontendHost) headers.set(FRONTEND_HOST_HEADER, frontendHost);
+  if (trustedClientIp) headers.set("x-forwarded-for", trustedClientIp);
   return headers;
 }

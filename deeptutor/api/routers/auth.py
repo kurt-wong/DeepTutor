@@ -166,7 +166,16 @@ def _require_private_frontend(request: Request) -> None:
     if not PRIVATE_LOGIN_HOSTS:
         return
     host = _request_frontend_host(request)
-    if is_loopback_host(host) or host in PRIVATE_LOGIN_HOSTS:
+    # External entry ports (e.g. an Oray dynamic port) are not part of the
+    # identity of a private hostname. Match both the exact Host value and the
+    # hostname without its port so changing the external port does not block
+    # sign-in or require editing private_login_hosts.
+    hostname = host.split("]", 1)[0][1:] if host.startswith("[") else host.split(":", 1)[0]
+    if (
+        is_loopback_host(host)
+        or host in PRIVATE_LOGIN_HOSTS
+        or hostname.lower().rstrip(".") in PRIVATE_LOGIN_HOSTS
+    ):
         return
     logger.warning(
         "Credential endpoint refused for non-private frontend host policy",
@@ -718,12 +727,32 @@ def _learning_surface_for_path(
     path: str, method: str = "GET", *, route_path: str | None = None
 ) -> str:
     normalized = "/" + str(path or "").lstrip("/")
+    # Learner-safe preference reads. Writes stay default-denied; these endpoints
+    # either return the non-admin UI subset or are grant-filtered server-side.
+    if method.upper() == "GET" and (
+        normalized == "/api/settings"
+        or normalized == "/api/capabilities/registered"
+        or normalized == "/api/personas"
+        or normalized.startswith("/api/personas/")
+    ):
+        return "chat"
+    # The mastery source picker lists the Learning Material Library, and mastery
+    # is the "chat" surface. A chat learner can already search these same
+    # materials through `teaching_material_search`, so the picker must not be
+    # denied by the generic source-library rule below (which belongs to the
+    # "books" surface and would 403 every tab of that picker).
+    if method.upper() == "GET" and (
+        normalized == "/api/dashboard/source-library/teaching-materials"
+        or normalized.startswith("/api/dashboard/source-library/teaching-materials/")
+    ):
+        return "chat"
     for root, surface in (
         ("/api/reading", "reading"),
         ("/api/courses", "reading"),
         ("/api/dashboard/learning-library/materials", "reading"),
         ("/api/dashboard/learning-library/reading", "reading"),
         ("/api/books", "books"),
+        ("/api/dashboard/source-library", "books"),
         ("/api/dashboard/learning-library/books", "books"),
         ("/api/dashboard/learning-library/mastery", "chat"),
         ("/api/chat", "chat"),

@@ -20,7 +20,7 @@ import type {
 export const QCORE_API_BASE =
   process.env.NEXT_PUBLIC_QCORE_API_BASE ?? "/api/question-notebook/practice/qcore/proxy";
 export const QCORE_ASSET_BASE =
-  process.env.NEXT_PUBLIC_QCORE_ASSET_BASE ?? "http://127.0.0.1:8812";
+  process.env.NEXT_PUBLIC_QCORE_ASSET_BASE ?? "/qcore-assets";
 
 // 资产 URL 权威= C1 白名单映射（asset_id → <subject>/imgs/<file>，:8812 形态）。
 // 旧 volume-map（qcore_student_integration_01，38 条旧 ID，9 个 G4 qid 命中 0）
@@ -288,17 +288,21 @@ export async function fetchQuestionList(apiBase?: string): Promise<QCoreListEntr
     if (batch.length === 0) break;
     offset += limit;
   }
-  return all.map((q) => ({
-    questionId: String(q.question_id ?? ""),
-    revisionId: String(q.revision_id ?? ""),
-    printedNumber: (q.printed_number as string | null | undefined) ?? null,
-    section: (q.section as string | null | undefined) ?? null,
-    questionType: String(q.question_type ?? ""),
-    admissionReview: (q.admission_review as string | null | undefined) ?? null,
-    admissionCompleteness: (q.admission_completeness as string | null | undefined) ?? null,
-    publicationState: (q.publication_state as string | null | undefined) ?? null,
-    sourceDocumentId: (q.source_document_id as string | null | undefined) ?? null,
-  }));
+  return all.map((q) => {
+    const entry: QCoreListEntry = {
+      questionId: String(q.question_id ?? ""),
+      revisionId: String(q.revision_id ?? ""),
+      printedNumber: (q.printed_number as string | null | undefined) ?? null,
+      section: (q.section as string | null | undefined) ?? null,
+      questionType: String(q.question_type ?? ""),
+      admissionReview: (q.admission_review as string | null | undefined) ?? null,
+      admissionCompleteness: (q.admission_completeness as string | null | undefined) ?? null,
+      publicationState: (q.publication_state as string | null | undefined) ?? null,
+      sourceDocumentId: (q.source_document_id as string | null | undefined) ?? null,
+    };
+    if (q.subject) entry.subject = String(q.subject);
+    return entry;
+  });
 }
 
 export async function fetchQuestionDetail(

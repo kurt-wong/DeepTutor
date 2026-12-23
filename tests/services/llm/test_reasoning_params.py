@@ -7,6 +7,7 @@ import pytest
 from deeptutor.services.llm.reasoning_params import (
     build_openai_compatible_reasoning_kwargs,
     default_reasoning_effort_for,
+    forced_thinking_off_effort,
 )
 
 
@@ -142,3 +143,22 @@ def test_qwen_thinking_models_keep_native_controls(binding, effort, enabled) -> 
     assert build_openai_compatible_reasoning_kwargs(
         spec=None, binding=binding, model="qwen3-235b-a22b", reasoning_effort=effort
     ) == {"extra_body": {"enable_thinking": enabled}}
+
+
+@pytest.mark.parametrize("model", ["deepseek-flash", "deepseek-v4-flash"])
+@pytest.mark.parametrize("effort", [None, "medium", "high"])
+def test_deepseek_flash_force_disables_thinking(model, effort) -> None:
+    assert forced_thinking_off_effort("deepseek", model) == "none"
+    assert build_openai_compatible_reasoning_kwargs(
+        spec=None, binding="deepseek", model=model, reasoning_effort=effort
+    ) == {"extra_body": {"thinking": {"type": "disabled"}}}
+
+
+def test_deepseek_pro_keeps_requested_reasoning_effort() -> None:
+    assert forced_thinking_off_effort("deepseek", "deepseek-v4-pro") is None
+    assert build_openai_compatible_reasoning_kwargs(
+        spec=None, binding="deepseek", model="deepseek-v4-pro", reasoning_effort="medium"
+    ) == {
+        "reasoning_effort": "medium",
+        "extra_body": {"thinking": {"type": "enabled"}},
+    }

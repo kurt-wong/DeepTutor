@@ -4061,6 +4061,8 @@
   "You stopped this round": "Vous avez arrêté ce tour",
   "New discussion": "Nouvelle discussion",
   "{{count}} messages": "{{count}} messages",
+  "{{count}} eligible units": "{{count}} unités disponibles",
+  "{{count}} units": "{{count}} unités",
   "Ask a peer": "Interroger un pair",
   "Who should respond to {{name}}?": "Qui doit répondre à {{name}} ?",
   "Here is the point I just made: “{{excerpt}}”. What is your take on it?": "Voici le point que je viens de faire : « {{excerpt}} ». Qu'en pensez-vous ?",

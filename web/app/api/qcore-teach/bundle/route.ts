@@ -67,7 +67,13 @@ export async function GET(request: Request): Promise<NextResponse> {
     return jsonError(502, "讲题服务返回了无效 JSON");
   }
 
-  const lessonUrl = new URL(`${config.lessonBaseUrl}/`);
+  // Same-origin relative lesson base keeps the external dynamic host:port
+  // authoritative instead of baking an internal or old-port URL into the
+  // teaching bundle. Absolute configuration (if supplied) is still accepted.
+  const requestUrl = new URL(request.url);
+  const lessonUrl = config.lessonBaseUrl.startsWith("/")
+    ? new URL(`${config.lessonBaseUrl.replace(/\/+$/, "")}/`, requestUrl.origin)
+    : new URL(`${config.lessonBaseUrl.replace(/\/+$/, "")}/`);
   lessonUrl.searchParams.set("question_id", questionId);
   lessonUrl.searchParams.set("revision_id", accessBody.revision_id);
   lessonUrl.searchParams.set("api", publicCompilerBase());

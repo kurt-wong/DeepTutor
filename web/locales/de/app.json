@@ -3546,6 +3546,8 @@
   "You stopped this round": "Du hast diese Runde abgebrochen",
   "New discussion": "Neue Diskussion",
   "{{count}} messages": "{{count}} Nachrichten",
+  "{{count}} eligible units": "{{count}} nutzbare Einheiten",
+  "{{count}} units": "{{count}} Einheiten",
   "Ask a peer": "Frage einen Peer",
   "Who should respond to {{name}}?": "Wer soll auf {{name}} antworten?",
   "Here is the point I just made: “{{excerpt}}”. What is your take on it?": "Hier ist der Punkt, den ich gerade genannt habe: „{{excerpt}}“. Was ist deine Meinung dazu?",

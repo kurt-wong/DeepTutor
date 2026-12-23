@@ -447,7 +447,7 @@ def test_compact_answer_runs_are_split_by_question_number(tmp_path: Path) -> Non
     assert paper.units[0].answer == "C"
 
 
-def test_bank_items_skip_unanswerable_choice_cards() -> None:
+def test_bank_items_keep_choice_cards_without_answer_but_skip_missing_options() -> None:
     paper = PreprocessedPaper(
         paper_id="p",
         manifest_path=Path("p.manifest.json"),
@@ -480,7 +480,10 @@ def test_bank_items_skip_unanswerable_choice_cards() -> None:
         ),
     )
 
-    assert to_question_bank_items(paper) == []
+    items = to_question_bank_items(paper)
+    assert [item["question_id"] for item in items] == ["p:Q2"]
+    assert items[0]["correct_answer"] == "这是一段解析而不是选项"
+    assert items[0]["result"] == "ungraded"
 
 
 @pytest.mark.asyncio
@@ -497,3 +500,139 @@ async def test_import_to_question_bank_writes_ungraded_entries(tmp_path: Path) -
     assert listing["total"] == 2
     assert {item["result"] for item in listing["items"]} == {"ungraded"}
     assert {item["source"] for item in listing["items"]} == {"import"}
+
+def _write_media_paper(root: Path) -> Path:
+    paper_dir = root / "高一" / "物理"
+    paper_dir.mkdir(parents=True)
+    images = paper_dir / "imgs"
+    images.mkdir(parents=True)
+    for name in ("a.jpg", "b.jpg", "d.jpg", "t1.jpg", "t2.jpg", "t3.jpg", "t4.jpg", "exp.jpg"):
+        (images / name).write_bytes(b"jpeg-" + name.encode())
+    lines = [
+        "# 媒体测试卷",
+        "",
+        "1. 题干如图",
+        "",
+        "A. 甲 ![图](imgs/a.jpg) B. 乙 ![图](imgs/b.jpg) C. 丙 D. 两图中滑块在A、B之间的运动时间 ![图](imgs/d.jpg)",
+        "",
+        "2. 表格题",
+        "",
+        '<table border="1"><tr><td><img src="imgs/t1.jpg"></td><td><img src="imgs/t2.jpg"></td><td><img src="imgs/t3.jpg"></td><td><img src="imgs/t4.jpg"></td></tr><tr><td>A. 操作甲</td><td>B. 操作乙</td><td>C. 操作丙</td><td>D. 操作丁</td></tr></table>',
+        "",
+        "3. 解析图片题",
+        "",
+        "A. 一 B. 二",
+        "",
+        "1.【答案】C",
+        "【解析】如图 ![图](imgs/exp.jpg)",
+        "2.【答案】A",
+        "3.【答案】B",
+    ]
+    source = paper_dir / "media.md"
+    source.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    manifest = paper_dir / "media.manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "source_file": str(source),
+                "units": [
+                    {
+                        "unit_id": "Q1",
+                        "question_numbers": [1],
+                        "original_question_type": "multiple_choice",
+                        "stem_lines": [3, 3],
+                        "options_lines": [5, 5],
+                        "answer_lines": [15, 15],
+                        "explanation_lines": [16, 16],
+                    },
+                    {
+                        "unit_id": "Q2",
+                        "question_numbers": [2],
+                        "original_question_type": "multiple_choice",
+                        "stem_lines": [7, 7],
+                        "options_lines": [9, 9],
+                        "answer_lines": [17, 17],
+                    },
+                    {
+                        "unit_id": "Q3",
+                        "question_numbers": [3],
+                        "original_question_type": "single_choice",
+                        "stem_lines": [11, 11],
+                        "options_lines": [13, 13],
+                        "answer_lines": [18, 18],
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return manifest
+
+
+def test_media_projection_restores_images_tables_options_and_explanation(tmp_path: Path) -> None:
+    manifest = _write_media_paper(tmp_path)
+    asset_url = lambda path: f"https://assets.test/{path.name}"  # noqa: E731
+
+    legacy = load_preprocessed_paper(manifest, root=tmp_path)
+    assert legacy.units[0].question_md is None
+    assert "files/outputs" not in legacy.units[0].stem
+
+    paper = load_preprocessed_paper(manifest, root=tmp_path, asset_url=asset_url)
+    q1, q2, q3 = paper.units
+    assert q1.question_type == "multi_choice"
+    assert q2.question_type == "multi_choice"
+    assert "https://assets.test/a.jpg" in q1.options_md["A"]
+    assert "https://assets.test/b.jpg" in q1.options_md["B"]
+    # Option D text contains "A、B" which must not split into a second A option.
+    assert q1.options_md["D"].startswith("两图中滑块在A、B之间的运动时间")
+    assert "https://assets.test/d.jpg" in q1.options_md["D"]
+    assert "https://assets.test/exp.jpg" in q1.explanation_md
+    assert "<table" in q2.question_md
+    assert q2.question_md.count("https://assets.test/t") == 4
+    assert q2.options_md == {"A": "操作甲", "B": "操作乙", "C": "操作丙", "D": "操作丁"}
+    assert q3.explanation_md == ""
+    for unit in paper.units:
+        rendered = "\n".join(
+            [unit.question_md or "", *(unit.options_md or {}).values(), unit.explanation_md or ""]
+        )
+        assert "imgs/" not in rendered
+        assert "<div" not in rendered
+
+    items = to_question_bank_items(paper)
+    assert [item["question_id"] for item in items] == [f"{paper.paper_id}:Q1", f"{paper.paper_id}:Q2", f"{paper.paper_id}:Q3"]
+    assert items[0]["question_type"] == "multi_choice"
+    assert "https://assets.test/a.jpg" in items[0]["options"]["A"]
+    assert "<table" in items[1]["question"]
+    assert "https://assets.test/exp.jpg" in items[0]["explanation"]
+
+
+def test_multi_choice_without_parsed_options_is_kept_for_projection() -> None:
+    paper = PreprocessedPaper(
+        paper_id="p",
+        manifest_path=Path("p.manifest.json"),
+        source_md=Path("p.md"),
+        annotated_md=None,
+        title="p",
+        grade="",
+        subject="",
+        source_pdf=None,
+        page_count=0,
+        units=(
+            PreprocessedUnit(
+                unit_id="Q1",
+                unit_type="multiple_choice",
+                question_type="multi_choice",
+                question_numbers=(1,),
+                stem="多选题",
+                options={},
+                answer="AB",
+            ),
+        ),
+    )
+
+    items = to_question_bank_items(paper)
+
+    assert len(items) == 1
+    assert items[0]["question_type"] == "multi_choice"
+    assert items[0]["options"] == {}

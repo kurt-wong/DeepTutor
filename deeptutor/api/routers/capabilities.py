@@ -25,9 +25,14 @@ router = APIRouter()
 async def list_registered_capabilities() -> dict[str, list[dict[str, object]]]:
     """Describe every turn capability the deployment can execute."""
     from deeptutor.runtime.registry.capability_registry import get_capability_registry
+    from deeptutor.multi_user.learning_access import current_learning_policy
 
+    policy = current_learning_policy()
+    allowed = set(policy.get("allowed_capabilities") or []) if policy else None
     descriptors: list[dict[str, object]] = []
     for item in get_capability_registry().get_manifests():
+        if allowed is not None and str(item["name"]) not in allowed:
+            continue
         manifest = {
             key: value for key, value in item.items() if key not in {"request_schema", "kind"}
         }

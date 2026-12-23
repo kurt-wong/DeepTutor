@@ -3662,6 +3662,8 @@
   "You stopped this round": "You stopped this round",
   "New discussion": "New discussion",
   "{{count}} messages": "{{count}} messages",
+  "{{count}} eligible units": "{{count}} eligible units",
+  "{{count}} units": "{{count}} units",
   "Ask a peer": "Ask a peer",
   "Who should respond to {{name}}?": "Who should respond to {{name}}?",
   "Here is the point I just made: “{{excerpt}}”. What is your take on it?": "Here is the point I just made: “{{excerpt}}”. What is your take on it?",

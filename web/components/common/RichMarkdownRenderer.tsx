@@ -618,7 +618,7 @@ export default function RichMarkdownRenderer({
           />
         );
       }
-      return (
+      const image = (
         <img
           src={src}
           alt={alt || ""}
@@ -628,6 +628,22 @@ export default function RichMarkdownRenderer({
           {...props}
         />
       );
+      if (
+        typeof src === "string" &&
+        src.includes("/files/outputs/workspace/notebook/assets/")
+      ) {
+        return (
+          <a
+            href={src}
+            target="_blank"
+            rel="noreferrer"
+            className="notebook-asset-link"
+          >
+            {image}
+          </a>
+        );
+      }
+      return image;
     },
     blockquote: ({ node, ...props }: any) => (
       <blockquote

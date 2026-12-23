@@ -17,7 +17,7 @@ import type { NotebookCategory, NotebookEntry } from "@/lib/notebook-api";
 import { optionIsAnswer, questionResult, questionResultBadge } from "@/lib/question-bank-answers";
 import { bookRoute, masterySessionRoute } from "@/lib/learning-routes";
 import CategoryMenu from "./CategoryMenu";
-import { practiceMarkdown } from "@/lib/practice-content";
+import { hasHtmlTable, practiceMarkdown } from "@/lib/practice-content";
 import Tooltip from "@/shared/ui/Tooltip";
 
 const SOURCE_LABELS: Record<NotebookEntry["source"], string> = {
@@ -115,7 +115,7 @@ function AnswerBlock({
               isCode && !body.trimStart().startsWith("```") ? `\`\`\`python\n${body}\n\`\`\`` : body
             }
             variant="prose"
-            className="text-[13px] leading-relaxed"
+            className="notebook-media-md text-[13px] leading-relaxed"
             enableMath
           />
         ) : (
@@ -312,8 +312,8 @@ export default function QuestionCard({
           learningTextSize={16}
           content={practiceMarkdown(entry.question)}
           variant="prose"
-          className="text-[14px] leading-relaxed [overflow-wrap:anywhere] [&_pre]:max-w-full [&_pre]:overflow-x-auto"
-          allowHtml={false}
+          className="notebook-media-md text-[14px] leading-relaxed [overflow-wrap:anywhere] [&_pre]:max-w-full [&_pre]:overflow-x-auto"
+          allowHtml={hasHtmlTable(entry.question)}
         />
       </div>
 
@@ -360,8 +360,8 @@ export default function QuestionCard({
                       learningTextSize={16}
                       content={practiceMarkdown(text)}
                       variant="compact"
-                      className="font-sans text-[13px] [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p]:my-0"
-                      allowHtml={false}
+                      className="notebook-option-md font-sans text-[13px] [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p]:my-0"
+                      allowHtml={hasHtmlTable(text)}
                     />
                   </div>
                   {isCorrectAnswer && (
@@ -419,7 +419,7 @@ export default function QuestionCard({
                   learningTextSize={16}
                   content={entry.explanation}
                   variant="prose"
-                  className="text-[13px] leading-relaxed"
+                  className="notebook-explanation-md text-[13px] leading-relaxed"
                   enableMath
                 />
               </div>
