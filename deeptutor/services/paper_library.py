@@ -29,9 +29,10 @@ def _api_base() -> str:
 
 def _request(method: str, path: str, **kwargs: Any) -> httpx.Response:
     token = os.environ.get("AITUTORS_INTERNAL_TOKEN", "").strip()
+    if not token:
+        raise RuntimeError("AITUTORS_INTERNAL_TOKEN is not configured")
     headers = dict(kwargs.pop("headers", {}) or {})
-    if token:
-        headers["X-Aitutors-Internal-Token"] = token
+    headers["X-Aitutors-Internal-Token"] = token
     try:
         with httpx.Client(timeout=30.0, trust_env=False) as client:
             return client.request(method, f"{_api_base()}{path}", headers=headers, **kwargs)
