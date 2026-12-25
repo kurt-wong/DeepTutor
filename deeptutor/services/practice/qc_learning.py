@@ -27,6 +27,7 @@ import time
 from typing import Any
 
 from deeptutor.learning.models import ErrorRecord, KnowledgeType, LearningEvidence, QuizAttempt
+from deeptutor.learning.mastery import compute_mastery
 from deeptutor.learning.review_strategy import scheduler_for_progress
 from deeptutor.learning.storage import LearningStore
 
@@ -208,6 +209,8 @@ class QcLearningStore:
         *,
         quality: float,
         knowledge_point_id: str = "",
+        mastery_knowledge_point_id: str = "",
+        book_id: str = "",
         feedback: str = "",
         error_type: str = "deviation",
         source: str = "paper",
@@ -228,6 +231,10 @@ class QcLearningStore:
         if not request_id or len(request_id) > 128:
             raise ValueError("request_id must be 1-128 characters")
         quality = max(0.0, min(1.0, float(quality)))
+        target_book = book_id or QC_BOOK_ID
+        effective_kp = mastery_knowledge_point_id or knowledge_point_id
+        if target_book != QC_BOOK_ID and not mastery_knowledge_point_id:
+            raise ValueError("target mastery book requires mastery_knowledge_point_id")
 
         def apply(tx):
             progress = tx.progress
@@ -254,7 +261,7 @@ class QcLearningStore:
                 question_id=question_id,
                 revision_id=revision_id,
                 source_type="qcore",
-                knowledge_point_id=knowledge_point_id,
+                knowledge_point_id=effective_kp,
                 is_correct=(result == "correct"),
                 result=result,  # type: ignore[arg-type]
                 user_answer=answer,
@@ -263,6 +270,7 @@ class QcLearningStore:
                     "request_id": request_id,
                     "graded": True,
                     "source": source,
+                    "qcore_knowledge_point_id": knowledge_point_id,
                     **extra,
                 },
             )
@@ -271,7 +279,7 @@ class QcLearningStore:
                 question_id=question_id,
                 revision_id=revision_id,
                 source_type="qcore",
-                knowledge_point_id=knowledge_point_id,
+                knowledge_point_id=effective_kp,
                 timestamp=now,
                 source=f"qcore_{source}",
                 assessment_type="quiz",
@@ -279,7 +287,12 @@ class QcLearningStore:
                 quality=quality,
                 learner_answer=answer,
                 feedback=feedback or f"{source} grading: {result}",
-                visual_context={"request_id": request_id, "source": source, **extra},
+                visual_context={
+                    "request_id": request_id,
+                    "source": source,
+                    "qcore_knowledge_point_id": knowledge_point_id,
+                    **extra,
+                },
             )
             progress.quiz_attempts.append(attempt)
             progress.learning_evidence.append(evidence)
@@ -291,6 +304,15 @@ class QcLearningStore:
             scheduler.schedule_review(state, DEFAULT_KNOWLEDGE_TYPE, evidence, now=now)
             progress.repetition_states[key] = state
             progress.review_queue = scheduler.build_review_queue(progress)
+            if mastery_knowledge_point_id:
+                correctness = [
+                    0.5 if a.result == "partial" else a.is_correct
+                    for a in progress.quiz_attempts
+                    if a.knowledge_point_id == effective_kp
+                    and not a.voided
+                    and a.independent
+                ]
+                progress.mastery_levels[effective_kp] = compute_mastery(correctness)
             if result in {"incorrect", "partial"} and not any(
                 e.id == f"err-{request_id}" for e in progress.error_records
             ):
@@ -301,7 +323,7 @@ class QcLearningStore:
                         revision_id=revision_id,
                         source_type="qcore",
                         attempt_id=request_id,
-                        knowledge_point_id=knowledge_point_id,
+                        knowledge_point_id=effective_kp,
                         module_id="",
                         error_type=error_type,  # type: ignore[arg-type]
                         status="active",
@@ -330,7 +352,7 @@ class QcLearningStore:
                 "due_at": state.next_review_at,
             }
 
-        _progress, outcome = self._store.mutate(QC_BOOK_ID, apply, create=True)
+        _progress, outcome = self._store.mutate(target_book, apply, create=True)
         return outcome
 
     # ---- 真实作答但无法自动判分（主观题 / 题目或答案不可判） -------------
@@ -344,6 +366,8 @@ class QcLearningStore:
         source: str = "text",
         reason: str = "needs_review",
         knowledge_point_id: str = "",
+        mastery_knowledge_point_id: str = "",
+        book_id: str = "",
         feedback: str = "",
         visual_context: dict[str, Any] | None = None,
         now: float | None = None,
@@ -359,6 +383,10 @@ class QcLearningStore:
         if not request_id or len(request_id) > 128:
             raise ValueError("request_id must be 1-128 characters")
         extra = dict(visual_context or {})
+        target_book = book_id or QC_BOOK_ID
+        effective_kp = mastery_knowledge_point_id or knowledge_point_id
+        if target_book != QC_BOOK_ID and not mastery_knowledge_point_id:
+            raise ValueError("target mastery book requires mastery_knowledge_point_id")
 
         def apply(tx):
             progress = tx.progress
@@ -389,7 +417,7 @@ class QcLearningStore:
                 question_id=question_id,
                 revision_id=revision_id,
                 source_type="qcore",
-                knowledge_point_id=knowledge_point_id,
+                knowledge_point_id=effective_kp,
                 is_correct=None,
                 result=None,
                 user_answer=answer,
@@ -399,6 +427,7 @@ class QcLearningStore:
                     "graded": False,
                     "assessment_status": "needs_review",
                     "source": source,
+                    "qcore_knowledge_point_id": knowledge_point_id,
                     **extra,
                 },
             )
@@ -407,7 +436,7 @@ class QcLearningStore:
                 question_id=question_id,
                 revision_id=revision_id,
                 source_type="qcore",
-                knowledge_point_id=knowledge_point_id,
+                knowledge_point_id=effective_kp,
                 timestamp=now,
                 source=f"qcore_{source}",
                 assessment_type="qualitative",
@@ -443,7 +472,7 @@ class QcLearningStore:
                 "assessment_status": "needs_review",
             }
 
-        _progress, outcome = self._store.mutate(QC_BOOK_ID, apply, create=True)
+        _progress, outcome = self._store.mutate(target_book, apply, create=True)
         return outcome
 
     # ---- 学习记录读回（学生端「我的学习结果」） --------------------------

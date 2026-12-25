@@ -693,6 +693,40 @@ async def replace_topic_sources(path_id: str, body: ReplaceTopicSourcesRequest):
     return payload
 
 
+class QCoreLinksRequest(BaseModel):
+    qcore_node_ids: list[str] = Field(default_factory=list, max_length=50)
+
+
+@router.put("/topics/{path_id}/knowledge-points/{knowledge_point_id}/qcore-links")
+async def set_knowledge_point_qcore_links(
+    path_id: str,
+    knowledge_point_id: str,
+    body: QCoreLinksRequest,
+):
+    """Persist explicit QCore node links without changing Mastery/local IDs."""
+    _validate_book_id(path_id)
+    from deeptutor.learning.knowledge_bridge import set_qcore_node_links
+
+    store = LearningStore()
+    if await asyncio.to_thread(store.load, path_id) is None:
+        raise HTTPException(status_code=404, detail="Mastery topic not found")
+    try:
+        normalized = await asyncio.to_thread(
+            set_qcore_node_links,
+            store,
+            path_id,
+            knowledge_point_id,
+            body.qcore_node_ids,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {
+        "path_id": path_id,
+        "knowledge_point_id": knowledge_point_id,
+        "qcore_node_ids": normalized,
+    }
+
+
 @router.get("/topics/{path_id}")
 async def get_topic(path_id: str):
     _validate_book_id(path_id)

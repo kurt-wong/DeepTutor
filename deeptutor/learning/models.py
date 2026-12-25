@@ -90,6 +90,9 @@ class KnowledgePoint(BaseModel):
     # Selected non-goal sources that justify this objective. They are curriculum
     # provenance, not proof of factual correctness or retrieval permission.
     topic_source_ids: list[str] = Field(default_factory=list)
+    # Explicit QCore knowledge-node links (kfch.../kfch2...). Empty means the
+    # objective is not linked yet; local mastery IDs are never rewritten.
+    qcore_node_ids: list[str] = Field(default_factory=list)
     required_visual_tasks: list[
         Literal["identification", "relationship", "table_graph", "comparison"]
     ] = Field(default_factory=list)
