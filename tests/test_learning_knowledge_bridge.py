@@ -1,9 +1,12 @@
 """OI-029 identity link, QCore-question bridge and mastery evidence checks."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from deeptutor.learning.knowledge_bridge import (
     knowledge_points_with_qcore_nodes,
@@ -169,3 +172,108 @@ def test_qcore_practice_can_record_into_mastery_path(tmp_path: Path) -> None:
         "qcore_knowledge_point_id"
     ] == "kfch2:化学:3a74542918c0b4d8"
     assert kp_id in progress.mastery_levels
+
+
+def test_ungraded_then_graded_does_not_break_mastery(tmp_path: Path) -> None:
+    store = LearningStore(root=tmp_path / "learning")
+    _seed_path(store)
+    kp_id = "topic_oi029_m0_kp0"
+    qc = QcLearningStore(store)
+    qc.record_ungraded_submission(
+        "qcore-q-un",
+        "qcore-r-un",
+        "oi029-un-1",
+        "主观作答",
+        knowledge_point_id="kfch2:化学:3a74542918c0b4d8",
+        mastery_knowledge_point_id=kp_id,
+        book_id="topic_oi029",
+        source="text",
+    )
+    progress = store.load("topic_oi029")
+    assert progress is not None
+    assert progress.learning_evidence[-1].visual_context[
+        "qcore_knowledge_point_id"
+    ] == "kfch2:化学:3a74542918c0b4d8"
+    outcome = qc.record_graded_submission(
+        "qcore-q-gr",
+        "qcore-r-gr",
+        "oi029-gr-1",
+        "correct",
+        "A",
+        quality=1.0,
+        knowledge_point_id="kfch2:化学:3a74542918c0b4d8",
+        mastery_knowledge_point_id=kp_id,
+        book_id="topic_oi029",
+        source="text",
+    )
+    assert outcome["graded"] is True
+    assert kp_id in store.load("topic_oi029").mastery_levels
+
+
+def test_qcore_mastery_http_route_decodes_upstream_response(
+    tmp_path: Path, monkeypatch
+) -> None:
+    store = LearningStore(root=tmp_path / "learning")
+    _seed_path(store)
+    set_qcore_node_links(
+        store,
+        "topic_oi029",
+        "topic_oi029_m0_kp0",
+        ["kfch2:化学:3a74542918c0b4d8"],
+    )
+
+    class _Store:
+        def load(self, path_id: str):
+            return store.load(path_id)
+
+    from deeptutor.api.routers import practice as practice_router
+    import deeptutor.learning.storage as storage
+
+    class _Response:
+        status_code = 200
+        body = json.dumps({
+            "questions": [
+                {"question_id": "q-route", "revision_id": "r-route"},
+            ]
+        }).encode("utf-8")
+
+    monkeypatch.setattr(practice_router, "_qcore_proxy_get", lambda path: _Response())
+    monkeypatch.setattr(storage, "LearningStore", lambda: _Store())
+    app = FastAPI()
+    app.include_router(practice_router.router)
+    response = TestClient(app).get(
+        "/qcore/mastery/topic_oi029/questions?limit=5"
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["qcore_node_ids"] == ["kfch2:化学:3a74542918c0b4d8"]
+    assert [q["question_id"] for q in body["questions"]] == ["q-route"]
+
+
+def test_mastery_target_rejects_unlinked_qcore_node(
+    tmp_path: Path, monkeypatch
+) -> None:
+    store = LearningStore(root=tmp_path / "learning")
+    _seed_path(store)
+    set_qcore_node_links(
+        store,
+        "topic_oi029",
+        "topic_oi029_m0_kp0",
+        ["kfch2:化学:3a74542918c0b4d8"],
+    )
+    import deeptutor.learning.storage as storage
+    from deeptutor.api.routers import practice as practice_router
+    from fastapi import HTTPException
+
+    class _Store:
+        def load(self, path_id: str):
+            return store.load(path_id)
+
+    monkeypatch.setattr(storage, "LearningStore", lambda: _Store())
+    with pytest.raises(HTTPException) as exc:
+        practice_router._validate_mastery_target(
+            "topic_oi029",
+            "topic_oi029_m0_kp0",
+            [{"node_id": "kfch2:化学:other"}],
+        )
+    assert exc.value.status_code == 422

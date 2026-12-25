@@ -531,6 +531,7 @@ class LearningService:
             0.5 if a.result == "partial" else a.is_correct
             for a in progress.quiz_attempts
             if a.knowledge_point_id == kp_id and not a.voided and a.independent
+            and a.result in {"correct", "partial", "incorrect"}
         ]
         return compute_mastery(correctness)
 

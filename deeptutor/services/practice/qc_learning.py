@@ -311,6 +311,7 @@ class QcLearningStore:
                     if a.knowledge_point_id == effective_kp
                     and not a.voided
                     and a.independent
+                    and a.result in {"correct", "partial", "incorrect"}
                 ]
                 progress.mastery_levels[effective_kp] = compute_mastery(correctness)
             if result in {"incorrect", "partial"} and not any(
@@ -448,6 +449,7 @@ class QcLearningStore:
                     "request_id": request_id,
                     "source": source,
                     "assessment_status": "needs_review",
+                    "qcore_knowledge_point_id": knowledge_point_id,
                     **extra,
                 },
             )

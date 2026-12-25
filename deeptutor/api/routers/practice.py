@@ -314,7 +314,11 @@ def _primary_knowledge(detail: dict) -> tuple[str, list[dict]]:
     return str((primary or {}).get("node_id") or ""), mappings
 
 
-def _validate_mastery_target(path_id: str, knowledge_point_id: str) -> tuple[str, str]:
+def _validate_mastery_target(
+    path_id: str,
+    knowledge_point_id: str,
+    mappings: list[dict] | None = None,
+) -> tuple[str, str]:
     """Validate an optional QCore-practice -> Mastery evidence link."""
     path_id = str(path_id or "").strip()
     knowledge_point_id = str(knowledge_point_id or "").strip()
@@ -330,12 +334,28 @@ def _validate_mastery_target(path_id: str, knowledge_point_id: str) -> tuple[str
     progress = LearningStore().load(path_id)
     if progress is None:
         raise HTTPException(status_code=404, detail="Mastery topic not found")
-    if not any(
-        point.id == knowledge_point_id
-        for module in progress.modules
-        for point in module.knowledge_points
-    ):
+    point = next(
+        (
+            point
+            for module in progress.modules
+            for point in module.knowledge_points
+            if point.id == knowledge_point_id
+        ),
+        None,
+    )
+    if point is None:
         raise HTTPException(status_code=404, detail="Mastery knowledge point not found")
+    linked = set(point.qcore_node_ids or [])
+    submitted_nodes = {
+        str(mapping.get("node_id") or "")
+        for mapping in (mappings or [])
+        if mapping.get("node_id")
+    }
+    if not linked or not (linked & submitted_nodes):
+        raise HTTPException(
+            status_code=422,
+            detail="QCore question knowledge node is not linked to this Mastery knowledge point",
+        )
     return path_id, knowledge_point_id
 
 
@@ -379,9 +399,21 @@ async def qcore_mastery_questions(path_id: str, limit: int = Query(default=20, g
     store = LearningStore()
 
     def fetch(node_id: str, take: int) -> list[dict]:
-        data = _qcore_proxy_get(
+        response = _qcore_proxy_get(
             f"/student/knowledge/{_urlparse.quote(node_id)}/questions?limit={take}"
         )
+        if response.status_code != 200:
+            raise HTTPException(
+                status_code=502,
+                detail=f"qcore knowledge lookup failed: HTTP {response.status_code}",
+            )
+        try:
+            data = json.loads(bytes(response.body).decode("utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(
+                status_code=502,
+                detail=f"qcore knowledge lookup returned invalid JSON: {exc}",
+            ) from exc
         return list(data.get("questions") or [])
 
     try:
@@ -519,6 +551,10 @@ async def submit_qcore_paper(
 
     qid = body.question_id
     detail = _fetch_qcore_detail(qid, body.revision_id)
+    knowledge, mappings = _primary_knowledge(detail)
+    mastery_path_id, mastery_kp_id = _validate_mastery_target(
+        body.mastery_path_id, body.mastery_knowledge_point_id, mappings
+    )
     if body.confidence < 0.5:
         return {
             "status": "needs_review",
@@ -530,10 +566,6 @@ async def submit_qcore_paper(
     if grade["status"] == "needs_review":
         return {**grade, "wrote": False}
     request_id = body.request_id or f"paper-{uuid.uuid4().hex}"
-    knowledge, mappings = _primary_knowledge(detail)
-    mastery_path_id, mastery_kp_id = _validate_mastery_target(
-        body.mastery_path_id, body.mastery_knowledge_point_id
-    )
     result = grade["status"]
     outcome = QcLearningStore().record_graded_submission(
         qid,
@@ -615,7 +647,7 @@ async def submit_qcore_text_answer(
     answer = _normalize_typed_answer(raw_answer)
     knowledge, mappings = _primary_knowledge(detail)
     mastery_path_id, mastery_kp_id = _validate_mastery_target(
-        body.mastery_path_id, body.mastery_knowledge_point_id
+        body.mastery_path_id, body.mastery_knowledge_point_id, mappings
     )
     capability = assessment_capability(detail)
     grade = grade_answers(detail, {"text": answer})
