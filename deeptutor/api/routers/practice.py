@@ -58,6 +58,8 @@ class PaperSubmitRequest(BaseModel):
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     request_id: str | None = Field(default=None, max_length=128)
     source: str = Field(default="paper", max_length=32)
+    mastery_path_id: str = Field(default="", max_length=128)
+    mastery_knowledge_point_id: str = Field(default="", max_length=128)
 
 
 class PracticeQuestion(BaseModel):
@@ -312,6 +314,51 @@ def _primary_knowledge(detail: dict) -> tuple[str, list[dict]]:
     return str((primary or {}).get("node_id") or ""), mappings
 
 
+def _validate_mastery_target(
+    path_id: str,
+    knowledge_point_id: str,
+    mappings: list[dict] | None = None,
+) -> tuple[str, str]:
+    """Validate an optional QCore-practice -> Mastery evidence link."""
+    path_id = str(path_id or "").strip()
+    knowledge_point_id = str(knowledge_point_id or "").strip()
+    if not path_id and not knowledge_point_id:
+        return "", ""
+    if not path_id or not knowledge_point_id:
+        raise HTTPException(
+            status_code=422,
+            detail="mastery_path_id and mastery_knowledge_point_id must be provided together",
+        )
+    from deeptutor.learning.storage import LearningStore
+
+    progress = LearningStore().load(path_id)
+    if progress is None:
+        raise HTTPException(status_code=404, detail="Mastery topic not found")
+    point = next(
+        (
+            point
+            for module in progress.modules
+            for point in module.knowledge_points
+            if point.id == knowledge_point_id
+        ),
+        None,
+    )
+    if point is None:
+        raise HTTPException(status_code=404, detail="Mastery knowledge point not found")
+    linked = set(point.qcore_node_ids or [])
+    submitted_nodes = {
+        str(mapping.get("node_id") or "")
+        for mapping in (mappings or [])
+        if mapping.get("node_id")
+    }
+    if not linked or not (linked & submitted_nodes):
+        raise HTTPException(
+            status_code=422,
+            detail="QCore question knowledge node is not linked to this Mastery knowledge point",
+        )
+    return path_id, knowledge_point_id
+
+
 def _answer_photo_dir() -> Path:
     path = _home_data_dir("answer_photos")
     path.mkdir(parents=True, exist_ok=True)
@@ -341,6 +388,83 @@ async def proxy_qcore_questions(
     return _qcore_proxy_get(
         f"/student/questions?limit={limit}&offset={offset}"
     )
+
+
+@router.get("/qcore/mastery/{path_id}/questions")
+async def qcore_mastery_questions(path_id: str, limit: int = Query(default=20, ge=1, le=50)):
+    """Return qcore questions for explicitly linked Mastery knowledge nodes."""
+    from deeptutor.learning.knowledge_bridge import qcore_questions_for_path
+    from deeptutor.learning.storage import LearningStore
+
+    store = LearningStore()
+
+    def fetch(node_id: str, take: int) -> list[dict]:
+        response = _qcore_proxy_get(
+            f"/student/knowledge/{_urlparse.quote(node_id)}/questions?limit={take}"
+        )
+        if response.status_code != 200:
+            raise HTTPException(
+                status_code=502,
+                detail=f"qcore knowledge lookup failed: HTTP {response.status_code}",
+            )
+        try:
+            data = json.loads(bytes(response.body).decode("utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(
+                status_code=502,
+                detail=f"qcore knowledge lookup returned invalid JSON: {exc}",
+            ) from exc
+        return list(data.get("questions") or [])
+
+    try:
+        return qcore_questions_for_path(store, path_id, fetch, limit=limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/qcore/questions/{question_id}/revisions/{revision_id}/knowledge-mappings")
+async def qcore_formal_question_mapping(
+    question_id: str,
+    revision_id: str,
+):
+    """Read the same QCore-owned formal mapping envelope DeepTutor consumes."""
+    from deeptutor.learning.knowledge_bridge import qcore_revision_mapping
+
+    def fetch(qid: str, rid: str, include: bool) -> dict:
+        response = _qcore_proxy_get(
+            f"/student/questions/{_urlparse.quote(qid)}/knowledge-mappings"
+            f"?revision_id={_urlparse.quote(rid)}"
+        )
+        if response.status_code != 200:
+            raise HTTPException(
+                status_code=502,
+                detail=f"qcore formal mapping lookup failed: HTTP {response.status_code}",
+            )
+        try:
+            return json.loads(bytes(response.body).decode("utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=f"invalid qcore mapping JSON: {exc}") from exc
+
+    return qcore_revision_mapping(fetch, question_id, revision_id, include_candidates=False)
+
+
+@router.get("/teaching-materials/by-node/{node_id}")
+async def teaching_materials_for_node(
+    node_id: str,
+    limit: int = Query(default=20, ge=1, le=100),
+    payload: TokenPayload = Depends(require_auth),
+):
+    """Read LML teaching materials linked to one canonical KF node.
+
+    Material-level links only; this is never a QCore question mapping.
+    """
+    from deeptutor.learning.lml import LMLUnavailable, materials_for_node
+
+    try:
+        rows = materials_for_node(node_id, include_needs_review=False, limit=limit)
+    except LMLUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"node_id": node_id, "count": len(rows), "materials": rows}
 
 
 @router.get("/qcore/proxy/student/questions/{question_id}")
@@ -472,6 +596,10 @@ async def submit_qcore_paper(
 
     qid = body.question_id
     detail = _fetch_qcore_detail(qid, body.revision_id)
+    knowledge, mappings = _primary_knowledge(detail)
+    mastery_path_id, mastery_kp_id = _validate_mastery_target(
+        body.mastery_path_id, body.mastery_knowledge_point_id, mappings
+    )
     if body.confidence < 0.5:
         return {
             "status": "needs_review",
@@ -483,7 +611,6 @@ async def submit_qcore_paper(
     if grade["status"] == "needs_review":
         return {**grade, "wrote": False}
     request_id = body.request_id or f"paper-{uuid.uuid4().hex}"
-    knowledge, mappings = _primary_knowledge(detail)
     result = grade["status"]
     outcome = QcLearningStore().record_graded_submission(
         qid,
@@ -493,6 +620,8 @@ async def submit_qcore_paper(
         " ".join(body.answers.values()),
         quality={"correct": 1.0, "partial": 0.4, "incorrect": 0.0}[result],
         knowledge_point_id=knowledge,
+        mastery_knowledge_point_id=mastery_kp_id,
+        book_id=mastery_path_id,
         feedback=grade.get("reason", ""),
         source=body.source,
         visual_context={"source": body.source},
@@ -502,6 +631,8 @@ async def submit_qcore_paper(
         "wrote": True,
         "attempt": outcome,
         "knowledge_point_id": knowledge,
+        "mastery_path_id": mastery_path_id,
+        "mastery_knowledge_point_id": mastery_kp_id,
         "knowledge_mappings": mappings,
         "source": body.source,
     }
@@ -512,6 +643,8 @@ class TextSubmitRequest(BaseModel):
     revision_id: str = Field(min_length=1, max_length=64)
     answer: str = Field(min_length=1, max_length=20000)
     request_id: str | None = Field(default=None, max_length=128)
+    mastery_path_id: str = Field(default="", max_length=128)
+    mastery_knowledge_point_id: str = Field(default="", max_length=128)
 
 
 def _new_request_id(prefix: str) -> str:
@@ -558,6 +691,9 @@ async def submit_qcore_text_answer(
         raise HTTPException(422, "answer must not be blank")
     answer = _normalize_typed_answer(raw_answer)
     knowledge, mappings = _primary_knowledge(detail)
+    mastery_path_id, mastery_kp_id = _validate_mastery_target(
+        body.mastery_path_id, body.mastery_knowledge_point_id, mappings
+    )
     capability = assessment_capability(detail)
     grade = grade_answers(detail, {"text": answer})
 
@@ -575,6 +711,9 @@ async def submit_qcore_text_answer(
             source="text",
             reason=reason,
             knowledge_point_id=knowledge,
+            mastery_knowledge_point_id=mastery_kp_id,
+            knowledge_mapping_version=str(detail.get("knowledge_mapping_version") or ""),
+            book_id=mastery_path_id,
             feedback=reason,
             visual_context={"source": "text", "assessment_status": "needs_review"},
         )
@@ -591,6 +730,8 @@ async def submit_qcore_text_answer(
             "answers": detail.get("answers") or [],
             "explanation_blocks": detail.get("explanation_blocks") or [],
             "knowledge_point_id": knowledge,
+            "mastery_path_id": mastery_path_id,
+            "mastery_knowledge_point_id": mastery_kp_id,
             "knowledge_mappings": mappings,
             "attempt": outcome,
             "wrote": True,
@@ -605,6 +746,9 @@ async def submit_qcore_text_answer(
         answer,
         quality={"correct": 1.0, "partial": 0.4, "incorrect": 0.0}.get(result, 0.0),
         knowledge_point_id=knowledge,
+        mastery_knowledge_point_id=mastery_kp_id,
+        knowledge_mapping_version=str(detail.get("knowledge_mapping_version") or ""),
+        book_id=mastery_path_id,
         feedback=grade.get("reason", ""),
         source="text",
         visual_context={"source": "text", "assessment_status": "graded"},
@@ -623,6 +767,8 @@ async def submit_qcore_text_answer(
         "answers": detail.get("answers") or [],
         "explanation_blocks": detail.get("explanation_blocks") or [],
         "knowledge_point_id": knowledge,
+        "mastery_path_id": mastery_path_id,
+        "mastery_knowledge_point_id": mastery_kp_id,
         "knowledge_mappings": mappings,
         "attempt": outcome,
         "wrote": True,
@@ -1558,7 +1704,10 @@ async def qcore_recommendations(payload: TokenPayload = Depends(require_auth)):
 
 
 @router.post("/qcore/review")
-async def qcore_review(payload: QcReviewRequest):
+async def qcore_review(
+    payload: QcReviewRequest,
+    user: TokenPayload = Depends(require_auth),
+):
     """Record a QCore practice submission as NATIVE learning records (C1 阶段2).
 
     一次有效提交 → QuizAttempt(is_correct=None 未判分) + LearningEvidence
@@ -1571,7 +1720,8 @@ async def qcore_review(payload: QcReviewRequest):
         ReviewConflict,
     )
 
-    _verify_current_revision(payload.question_id, payload.revision_id)
+    detail = _fetch_qcore_detail(payload.question_id, payload.revision_id)
+    mapping_version = str(detail.get("knowledge_mapping_version") or "")
     try:
         return await asyncio.to_thread(
             QcLearningStore().record_submission,
@@ -1581,6 +1731,7 @@ async def qcore_review(payload: QcReviewRequest):
             payload.version,
             payload.rating,
             payload.answer,
+            knowledge_mapping_version=mapping_version,
         )
     except RequestIdentityConflict as exc:
         raise HTTPException(409, str(exc)) from exc

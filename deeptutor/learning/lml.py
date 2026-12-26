@@ -3,9 +3,8 @@
 
 The LML is the single source of truth for teaching materials.  This module
 never writes it, never copies it into a DeepTutor knowledge base, and never
-changes eligibility/trust.  All reads require `LEARNING_MATERIAL_DB_URL`
-(or a `QCORE_DATABASE_URL` from which the isolated `qcore_dev_test` database
-is derived).
+changes eligibility/trust.  All reads require `LEARNING_MATERIAL_DB_URL`;
+DeepTutor does not hold a QCore database connection.
 """
 from __future__ import annotations
 
@@ -120,19 +119,14 @@ def _normalize_url(url: str) -> str:
 
 
 def database_url() -> str:
-    """Return the configured LML URL; derive it locally when possible.
+    """Return the configured LML URL.
 
-    The fallback only changes the database name of an existing QCore URL, so
-    no password is duplicated in configuration.
+    DeepTutor must never derive a database URL from the QCore connection:
+    QCore owns its database and exposes only its API to DeepTutor.
     """
     explicit = os.environ.get("LEARNING_MATERIAL_DB_URL", "").strip()
     if explicit:
         return _normalize_url(explicit)
-    qcore = os.environ.get("QCORE_DATABASE_URL", "").strip()
-    if qcore:
-        normalized = _normalize_url(qcore)
-        base, _, _ = normalized.rpartition("/")
-        return f"{base}/qcore_dev_test"
     raise LMLUnavailable("LEARNING_MATERIAL_DB_URL is not configured")
 
 
@@ -212,6 +206,42 @@ def material(material_id: str) -> LMLMaterial | None:
         """, (material_id,))
         row = cur.fetchone()
         return LMLMaterial(*row) if row else None
+
+
+def materials_for_node(node_id: str, *, include_needs_review: bool = False, limit: int = 20) -> list[dict[str, Any]]:
+    """Read teaching materials linked to one canonical KF node.
+
+    LML material links are a separate material-level relation, never a
+    QuestionNodeMapping. Only accepted links are returned by default.
+    """
+    statuses = ["accepted"]
+    if include_needs_review:
+        statuses.append("needs_review")
+    placeholders = ",".join(["%s"] * len(statuses))
+    sql = f"""
+        SELECT l.link_id, l.material_id, l.unit_id, l.node_id, l.node_name,
+               l.status, l.mapping_source, l.confidence, l.rulebook_version,
+               l.metadata, m.title, m.subject
+        FROM learning_materials.material_kfc_link l
+        JOIN learning_materials.material m ON m.material_id = l.material_id
+        WHERE l.node_id = %s AND l.status IN ({placeholders})
+        ORDER BY l.link_id
+        LIMIT %s
+    """
+    args = [node_id, *statuses, max(1, min(100, int(limit)))]
+    with _connect() as con, con.cursor() as cur:
+        cur.execute(sql, args)
+        rows = cur.fetchall()
+    return [
+        {
+            "link_id": r[0], "material_id": r[1], "unit_id": r[2],
+            "node_id": r[3], "node_name": r[4], "status": r[5],
+            "mapping_source": r[6], "confidence": r[7],
+            "rulebook_version": r[8], "metadata": r[9],
+            "material_title": r[10], "subject": r[11],
+        }
+        for r in rows
+    ]
 
 
 def chapters(material_id: str) -> list[LMLChapter]:

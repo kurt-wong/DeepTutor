@@ -27,6 +27,7 @@ import time
 from typing import Any
 
 from deeptutor.learning.models import ErrorRecord, KnowledgeType, LearningEvidence, QuizAttempt
+from deeptutor.learning.mastery import compute_mastery
 from deeptutor.learning.review_strategy import scheduler_for_progress
 from deeptutor.learning.storage import LearningStore
 
@@ -68,8 +69,7 @@ class QcLearningStore:
 
     # ---- 读：原生聚合中的复习状态 ----------------------------------------
     def state(self, question_id: str, revision_id: str) -> dict[str, Any]:
-        progress, _ = self._store.mutate(QC_BOOK_ID, lambda tx: None, create=True)
-        st = progress.repetition_states.get(state_key(question_id, revision_id))
+        st = self.repetition_state(question_id, revision_id)
         if st is None:
             return {"version": 0, "review_count": 0, "is_mistake": False, "due_at": None}
         return {
@@ -78,6 +78,55 @@ class QcLearningStore:
             "is_mistake": bool(st.consecutive_wrong or st.lapse_count),
             "due_at": st.next_review_at,
         }
+
+    def _qcore_book_ids(self) -> list[str]:
+        """All books that may hold linked QCore practice records."""
+        try:
+            books = list(self._store.list_all())
+        except Exception:  # noqa: BLE001 — read-only fallback for old stores
+            books = []
+        if QC_BOOK_ID not in books:
+            books.insert(0, QC_BOOK_ID)
+        return books
+
+    def _qcore_progresses(self, *, create_qc: bool = False):
+        out = []
+        for book in self._qcore_book_ids():
+            progress = self._store.load(book)
+            if progress is None and create_qc and book == QC_BOOK_ID:
+                progress, _ = self._store.mutate(QC_BOOK_ID, lambda tx: None, create=True)
+            if progress is not None:
+                out.append((book, progress))
+        return out
+
+    def _other_book_request(self, request_id: str, target_book: str):
+        """Find a request receipt in another book for global idempotency."""
+        for book in self._qcore_book_ids():
+            if book == target_book:
+                continue
+            progress = self._store.load(book)
+            if progress is None:
+                continue
+            for attempt in progress.quiz_attempts:
+                if attempt.visual_context.get("request_id") == request_id:
+                    return book, progress, attempt
+        return None
+
+    def _state_book(self, question_id: str, revision_id: str):
+        """Return the book (and state) that currently owns the review state."""
+        key = state_key(question_id, revision_id)
+        best_book, best_state, best_score = QC_BOOK_ID, None, (-1, -1.0)
+        for book, progress in self._qcore_progresses(create_qc=False):
+            state = progress.repetition_states.get(key)
+            if state is None:
+                continue
+            score = (
+                int(getattr(state, "review_count", 0) or 0),
+                float(getattr(state, "last_review_at", 0) or 0),
+            )
+            if score > best_score:
+                best_book, best_state, best_score = book, state, score
+        return best_book, best_state
 
     # ---- 写：提交 → QuizAttempt + LearningEvidence + 原生 SRS -----------
     def record_submission(
@@ -90,6 +139,7 @@ class QcLearningStore:
         answer: str,
         *,
         now: float | None = None,
+        knowledge_mapping_version: str = "",
     ) -> dict[str, Any]:
         now = time.time() if now is None else now
         quality = QUALITY_BY_RATING.get(rating)
@@ -101,6 +151,8 @@ class QcLearningStore:
         request_id = str(request_id or "").strip()
         if not request_id or len(request_id) > 128:
             raise ValueError("request_id must be 1-128 characters")
+
+        target_book, _ = self._state_book(question_id, revision_id)
 
         def apply(tx) -> dict[str, Any]:
             progress = tx.progress
@@ -128,6 +180,32 @@ class QcLearningStore:
                     "is_mistake": bool(st.consecutive_wrong or st.lapse_count) if st else False,
                     "idempotent_replay": True,
                 }
+            other = self._other_book_request(request_id, target_book)
+            if other is not None:
+                _book, other_progress, a = other
+                if a.question_id != question_id or a.revision_id != revision_id:
+                    raise RequestIdentityConflict(
+                        f"request_id {request_id!r} is bound to "
+                        f"({a.question_id}, {a.revision_id}) in another book"
+                    )
+                st = other_progress.repetition_states.get(
+                    state_key(question_id, revision_id)
+                )
+                return {
+                    "attempt_id": request_id,
+                    "question_id": question_id,
+                    "revision_id": revision_id,
+                    "rating": str(a.visual_context.get("rating") or rating),
+                    "self_report": True,
+                    "correct": None,
+                    "graded": False,
+                    "grade_reason": "review_only_no_reference",
+                    "version": st.review_count if st else 0,
+                    "due_at": st.next_review_at if st else None,
+                    "is_mistake": bool(st.consecutive_wrong or st.lapse_count) if st else False,
+                    "idempotent_replay": True,
+                    "existing_book": _book,
+                }
             key = state_key(question_id, revision_id)
             st = progress.repetition_states.get(key)
             if (st.review_count if st else 0) != version:
@@ -138,6 +216,7 @@ class QcLearningStore:
                 question_id=question_id,
                 revision_id=revision_id,
                 source_type="qcore",
+                mapping_version=knowledge_mapping_version,
                 knowledge_point_id="",
                 is_correct=None,
                 result=None,
@@ -151,6 +230,7 @@ class QcLearningStore:
                 question_id=question_id,
                 revision_id=revision_id,
                 source_type="qcore",
+                mapping_version=knowledge_mapping_version,
                 knowledge_point_id="",
                 timestamp=now,
                 source="qcore_practice",
@@ -194,7 +274,9 @@ class QcLearningStore:
                 "is_mistake": bool(state.consecutive_wrong or state.lapse_count),
             }
 
-        _progress, outcome = self._store.mutate(QC_BOOK_ID, apply, create=True)
+        _progress, outcome = self._store.mutate(
+            target_book, apply, create=(target_book == QC_BOOK_ID)
+        )
         return outcome
 
     # ---- 合法判分（纸笔/拍照结果）→ Attempt + Evidence + Error + SRS ----
@@ -208,6 +290,9 @@ class QcLearningStore:
         *,
         quality: float,
         knowledge_point_id: str = "",
+        mastery_knowledge_point_id: str = "",
+        knowledge_mapping_version: str = "",
+        book_id: str = "",
         feedback: str = "",
         error_type: str = "deviation",
         source: str = "paper",
@@ -228,6 +313,10 @@ class QcLearningStore:
         if not request_id or len(request_id) > 128:
             raise ValueError("request_id must be 1-128 characters")
         quality = max(0.0, min(1.0, float(quality)))
+        target_book = book_id or QC_BOOK_ID
+        effective_kp = mastery_knowledge_point_id or knowledge_point_id
+        if target_book != QC_BOOK_ID and not mastery_knowledge_point_id:
+            raise ValueError("target mastery book requires mastery_knowledge_point_id")
 
         def apply(tx):
             progress = tx.progress
@@ -249,12 +338,35 @@ class QcLearningStore:
                     "result": a.result,
                     "is_correct": a.is_correct,
                 }
+            other = self._other_book_request(request_id, target_book)
+            if other is not None:
+                _book, _other_progress, existing = other
+                if (
+                    existing.question_id != question_id
+                    or existing.revision_id != revision_id
+                ):
+                    raise RequestIdentityConflict(
+                        f"request_id {request_id!r} is bound to "
+                        f"({existing.question_id}, {existing.revision_id}) in another book"
+                    )
+                return {
+                    "attempt_id": request_id,
+                    "question_id": existing.question_id,
+                    "revision_id": existing.revision_id,
+                    "source": str(existing.visual_context.get("source") or source),
+                    "idempotent_replay": True,
+                    "graded": existing.result in {"correct", "incorrect", "partial"},
+                    "result": existing.result,
+                    "is_correct": existing.is_correct,
+                    "existing_book": _book,
+                }
             extra = dict(visual_context or {})
             attempt = QuizAttempt(
                 question_id=question_id,
                 revision_id=revision_id,
                 source_type="qcore",
-                knowledge_point_id=knowledge_point_id,
+                mapping_version=knowledge_mapping_version,
+                knowledge_point_id=effective_kp,
                 is_correct=(result == "correct"),
                 result=result,  # type: ignore[arg-type]
                 user_answer=answer,
@@ -263,6 +375,7 @@ class QcLearningStore:
                     "request_id": request_id,
                     "graded": True,
                     "source": source,
+                    "qcore_knowledge_point_id": knowledge_point_id,
                     **extra,
                 },
             )
@@ -271,7 +384,8 @@ class QcLearningStore:
                 question_id=question_id,
                 revision_id=revision_id,
                 source_type="qcore",
-                knowledge_point_id=knowledge_point_id,
+                mapping_version=knowledge_mapping_version,
+                knowledge_point_id=effective_kp,
                 timestamp=now,
                 source=f"qcore_{source}",
                 assessment_type="quiz",
@@ -279,7 +393,12 @@ class QcLearningStore:
                 quality=quality,
                 learner_answer=answer,
                 feedback=feedback or f"{source} grading: {result}",
-                visual_context={"request_id": request_id, "source": source, **extra},
+                visual_context={
+                    "request_id": request_id,
+                    "source": source,
+                    "qcore_knowledge_point_id": knowledge_point_id,
+                    **extra,
+                },
             )
             progress.quiz_attempts.append(attempt)
             progress.learning_evidence.append(evidence)
@@ -291,6 +410,16 @@ class QcLearningStore:
             scheduler.schedule_review(state, DEFAULT_KNOWLEDGE_TYPE, evidence, now=now)
             progress.repetition_states[key] = state
             progress.review_queue = scheduler.build_review_queue(progress)
+            if mastery_knowledge_point_id:
+                correctness = [
+                    0.5 if a.result == "partial" else a.is_correct
+                    for a in progress.quiz_attempts
+                    if a.knowledge_point_id == effective_kp
+                    and not a.voided
+                    and a.independent
+                    and a.result in {"correct", "partial", "incorrect"}
+                ]
+                progress.mastery_levels[effective_kp] = compute_mastery(correctness)
             if result in {"incorrect", "partial"} and not any(
                 e.id == f"err-{request_id}" for e in progress.error_records
             ):
@@ -301,7 +430,7 @@ class QcLearningStore:
                         revision_id=revision_id,
                         source_type="qcore",
                         attempt_id=request_id,
-                        knowledge_point_id=knowledge_point_id,
+                        knowledge_point_id=effective_kp,
                         module_id="",
                         error_type=error_type,  # type: ignore[arg-type]
                         status="active",
@@ -330,7 +459,7 @@ class QcLearningStore:
                 "due_at": state.next_review_at,
             }
 
-        _progress, outcome = self._store.mutate(QC_BOOK_ID, apply, create=True)
+        _progress, outcome = self._store.mutate(target_book, apply, create=True)
         return outcome
 
     # ---- 真实作答但无法自动判分（主观题 / 题目或答案不可判） -------------
@@ -344,6 +473,9 @@ class QcLearningStore:
         source: str = "text",
         reason: str = "needs_review",
         knowledge_point_id: str = "",
+        mastery_knowledge_point_id: str = "",
+        knowledge_mapping_version: str = "",
+        book_id: str = "",
         feedback: str = "",
         visual_context: dict[str, Any] | None = None,
         now: float | None = None,
@@ -359,6 +491,10 @@ class QcLearningStore:
         if not request_id or len(request_id) > 128:
             raise ValueError("request_id must be 1-128 characters")
         extra = dict(visual_context or {})
+        target_book = book_id or QC_BOOK_ID
+        effective_kp = mastery_knowledge_point_id or knowledge_point_id
+        if target_book != QC_BOOK_ID and not mastery_knowledge_point_id:
+            raise ValueError("target mastery book requires mastery_knowledge_point_id")
 
         def apply(tx):
             progress = tx.progress
@@ -385,11 +521,39 @@ class QcLearningStore:
                     ),
                     "idempotent_replay": True,
                 }
+            other = self._other_book_request(request_id, target_book)
+            if other is not None:
+                _book, _other_progress, existing = other
+                if (
+                    existing.question_id != question_id
+                    or existing.revision_id != revision_id
+                ):
+                    raise RequestIdentityConflict(
+                        f"request_id {request_id!r} is bound to "
+                        f"({existing.question_id}, {existing.revision_id}) in another book"
+                    )
+                graded = existing.result in {"correct", "incorrect", "partial"}
+                return {
+                    "attempt_id": request_id,
+                    "question_id": existing.question_id,
+                    "revision_id": existing.revision_id,
+                    "source": str(existing.visual_context.get("source") or source),
+                    "graded": graded,
+                    "result": existing.result,
+                    "is_correct": existing.is_correct,
+                    "assessment_status": str(
+                        existing.visual_context.get("assessment_status")
+                        or ("graded" if graded else "needs_review")
+                    ),
+                    "idempotent_replay": True,
+                    "existing_book": _book,
+                }
             attempt = QuizAttempt(
                 question_id=question_id,
                 revision_id=revision_id,
                 source_type="qcore",
-                knowledge_point_id=knowledge_point_id,
+                mapping_version=knowledge_mapping_version,
+                knowledge_point_id=effective_kp,
                 is_correct=None,
                 result=None,
                 user_answer=answer,
@@ -399,6 +563,7 @@ class QcLearningStore:
                     "graded": False,
                     "assessment_status": "needs_review",
                     "source": source,
+                    "qcore_knowledge_point_id": knowledge_point_id,
                     **extra,
                 },
             )
@@ -407,7 +572,8 @@ class QcLearningStore:
                 question_id=question_id,
                 revision_id=revision_id,
                 source_type="qcore",
-                knowledge_point_id=knowledge_point_id,
+                mapping_version=knowledge_mapping_version,
+                knowledge_point_id=effective_kp,
                 timestamp=now,
                 source=f"qcore_{source}",
                 assessment_type="qualitative",
@@ -419,6 +585,7 @@ class QcLearningStore:
                     "request_id": request_id,
                     "source": source,
                     "assessment_status": "needs_review",
+                    "qcore_knowledge_point_id": knowledge_point_id,
                     **extra,
                 },
             )
@@ -443,7 +610,7 @@ class QcLearningStore:
                 "assessment_status": "needs_review",
             }
 
-        _progress, outcome = self._store.mutate(QC_BOOK_ID, apply, create=True)
+        _progress, outcome = self._store.mutate(target_book, apply, create=True)
         return outcome
 
     # ---- 学习记录读回（学生端「我的学习结果」） --------------------------
@@ -455,21 +622,38 @@ class QcLearningStore:
         """
         limit = max(1, min(int(limit), 200))
         offset = max(0, int(offset))
-        progress, _ = self._store.mutate(QC_BOOK_ID, lambda tx: None, create=True)
-        attempts = sorted(
-            (a for a in progress.quiz_attempts if a.source_type == "qcore"),
-            key=lambda a: float(a.timestamp or 0),
-            reverse=True,
-        )
-        evidence_by_id = {
-            e.evidence_id: e for e in progress.learning_evidence if e.source_type == "qcore"
-        }
-        errors_by_attempt = {
-            e.attempt_id: e for e in progress.error_records if e.source_type == "qcore"
-        }
+        entries: dict[str, tuple] = {}
+        for book, progress in self._qcore_progresses(create_qc=True):
+            evidence_by_id = {
+                e.evidence_id: e
+                for e in progress.learning_evidence
+                if e.source_type == "qcore"
+            }
+            errors_by_attempt = {
+                e.attempt_id: e
+                for e in progress.error_records
+                if e.source_type == "qcore"
+            }
+            for attempt in progress.quiz_attempts:
+                if attempt.source_type != "qcore":
+                    continue
+                request_id = str(attempt.visual_context.get("request_id") or "")
+                key = request_id or (
+                    f"{book}|{attempt.question_id}|{attempt.revision_id}|"
+                    f"{attempt.timestamp}"
+                )
+                ts = float(attempt.timestamp or 0)
+                if key not in entries or ts >= entries[key][0]:
+                    entries[key] = (
+                        ts,
+                        attempt,
+                        evidence_by_id,
+                        errors_by_attempt,
+                    )
+        attempts = sorted(entries.values(), key=lambda item: item[0], reverse=True)
         page = attempts[offset : offset + limit]
         items = []
-        for attempt in page:
+        for _ts, attempt, evidence_by_id, errors_by_attempt in page:
             request_id = str(attempt.visual_context.get("request_id") or "")
             evidence = None
             for prefix in ("paper", "text", "photo", "qcore"):
@@ -555,23 +739,52 @@ class QcLearningStore:
 
     # ---- 读回（对账/测试：原生聚合） -------------------------------------
     def attempts(self, question_id: str | None = None) -> list[QuizAttempt]:
-        progress, _ = self._store.mutate(QC_BOOK_ID, lambda tx: None, create=True)
-        items = [a for a in progress.quiz_attempts if a.source_type == "qcore"]
+        found: dict[str, tuple[float, QuizAttempt]] = {}
+        for book, progress in self._qcore_progresses(create_qc=True):
+            for item in progress.quiz_attempts:
+                if item.source_type != "qcore":
+                    continue
+                request_id = str(item.visual_context.get("request_id") or "")
+                key = request_id or f"{book}|{item.question_id}|{item.revision_id}|{item.timestamp}"
+                ts = float(item.timestamp or 0)
+                if key not in found or ts >= found[key][0]:
+                    found[key] = (ts, item)
+        items = [item for _ts, item in found.values()]
         return [a for a in items if question_id is None or a.question_id == question_id]
 
     def evidence(self, question_id: str | None = None) -> list[LearningEvidence]:
-        progress, _ = self._store.mutate(QC_BOOK_ID, lambda tx: None, create=True)
-        items = [e for e in progress.learning_evidence if e.source_type == "qcore"]
+        found: dict[str, LearningEvidence] = {}
+        for _book, progress in self._qcore_progresses(create_qc=True):
+            for item in progress.learning_evidence:
+                if item.source_type == "qcore":
+                    found.setdefault(item.evidence_id, item)
+        items = list(found.values())
         return [e for e in items if question_id is None or e.question_id == question_id]
 
     def errors(self, question_id: str | None = None) -> list[ErrorRecord]:
-        progress, _ = self._store.mutate(QC_BOOK_ID, lambda tx: None, create=True)
-        items = [e for e in progress.error_records if e.source_type == "qcore"]
+        found: dict[str, ErrorRecord] = {}
+        for _book, progress in self._qcore_progresses(create_qc=True):
+            for item in progress.error_records:
+                if item.source_type == "qcore":
+                    found.setdefault(item.id, item)
+        items = list(found.values())
         return [e for e in items if question_id is None or e.question_id == question_id]
 
     def repetition_state(self, question_id: str, revision_id: str):
-        progress, _ = self._store.mutate(QC_BOOK_ID, lambda tx: None, create=True)
-        return progress.repetition_states.get(state_key(question_id, revision_id))
+        best = None
+        best_score = (-1, -1.0)
+        key = state_key(question_id, revision_id)
+        for _book, progress in self._qcore_progresses(create_qc=True):
+            candidate = progress.repetition_states.get(key)
+            if candidate is None:
+                continue
+            score = (
+                int(getattr(candidate, "review_count", 0) or 0),
+                float(getattr(candidate, "last_review_at", 0) or 0),
+            )
+            if score > best_score:
+                best, best_score = candidate, score
+        return best
 
     # ---- 中间态历史转录（一次性，幂等） ---------------------------------
     def migrate_interim_rows(self, db_path: str | None = None) -> dict[str, int]:

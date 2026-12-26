@@ -90,6 +90,9 @@ class KnowledgePoint(BaseModel):
     # Selected non-goal sources that justify this objective. They are curriculum
     # provenance, not proof of factual correctness or retrieval permission.
     topic_source_ids: list[str] = Field(default_factory=list)
+    # Explicit QCore knowledge-node links (kfch.../kfch2...). Empty means the
+    # objective is not linked yet; local mastery IDs are never rewritten.
+    qcore_node_ids: list[str] = Field(default_factory=list)
     required_visual_tasks: list[
         Literal["identification", "relationship", "table_graph", "comparison"]
     ] = Field(default_factory=list)
@@ -128,6 +131,7 @@ class QuizAttempt(BaseModel):
     # 题目来源（qcore / notebook 等）。旧记录缺省为空/"notebook"，语义不变。
     revision_id: str = ""
     source_type: str = "notebook"
+    mapping_version: str = ""
     knowledge_point_id: str = ""
     module_id: str = ""
     # None = 未判分（review_only 等无合法判分依据时的显式状态），不得伪造对错。
@@ -194,6 +198,7 @@ class LearningEvidence(BaseModel):
     # QCore 身份（C1 阶段2）：证据必须保留作答时 Revision 与来源。
     revision_id: str = ""
     source_type: str = "notebook"
+    mapping_version: str = ""
     knowledge_point_id: str = ""
     timestamp: float = Field(default_factory=time.time)
     source: str = "mastery_path"
